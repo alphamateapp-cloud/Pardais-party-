@@ -5,7 +5,9 @@ export interface ApiResponse<T = any> {
   status: number;
 }
 
-const API_BASE_URL = String(import.meta.env?.VITE_API_BASE_URL || '')
+const API_BASE_URL = String(
+  import.meta.env?.VITE_API_BASE_URL || 'https://api.pardaisparty.soulverseapps.com'
+)
   .trim()
   .replace(/\/$/, '');
 

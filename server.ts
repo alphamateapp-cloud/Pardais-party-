@@ -10,14 +10,12 @@ const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
 function parseAllowedOrigins(): Set<string> {
-  const raw = String(process.env.ALLOWED_ORIGINS || '').trim();
-  if (!raw) return new Set();
-  return new Set(
-    raw
-      .split(',')
-      .map((origin) => origin.trim().replace(/\/$/, ''))
-      .filter((origin) => origin && origin !== '*')
-  );
+  const defaults = ['https://pardaisparty.soulverseapps.com'];
+  const configured = String(process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((origin) => origin.trim().replace(/\/$/, ''))
+    .filter((origin) => origin && origin !== '*');
+  return new Set([...defaults, ...configured]);
 }
 
 async function startServer() {
