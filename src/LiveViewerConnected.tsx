@@ -452,6 +452,7 @@ export default function LiveViewerConnected({ live, onClose, onOpenWallet, notif
   }, [live.id]);
 
   const leaveLive = useCallback(async () => {
+    setActiveGiftAnim(null);
     if (!hasLeftRef.current) {
       hasLeftRef.current = true;
       const t = (await auth.currentUser?.getIdToken().catch(() => undefined)) || cachedTokenRef.current;
@@ -640,7 +641,7 @@ export default function LiveViewerConnected({ live, onClose, onOpenWallet, notif
       } else {
         setCoinBalance((prev) => Math.max(0, prev - totalCost));
       }
-      if (selectedGift.animationUrl) {
+      if (selectedGift.animationUrl && !hasLeftRef.current) {
         setActiveGiftAnim({ ...selectedGift, playKey: Date.now() });
       }
       if (r.data?.gifterBoosterAwarded) {

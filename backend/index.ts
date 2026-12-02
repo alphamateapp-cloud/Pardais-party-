@@ -5284,7 +5284,7 @@ export const handler = router({
 
       const [events, gifts, hostSnap, modUids, callerBlock, roomEventsSnap] = await Promise.all([
         ref.collection('joinEvents').orderBy('joinedAt', 'desc').limit(1).get(),
-        ref.collection('gifts').orderBy('createdAt', 'desc').limit(5).get(),
+        ref.collection('gifts').orderBy('createdAt', 'desc').limit(12).get(),
         db.collection('ppUsers').doc(ownerUid).get(),
         getHostModeratorUidSet(db, ownerUid),
         callerUid && callerUid !== ownerUid ? getActiveHostBlock(db, ownerUid, callerUid) : Promise.resolve(null),

@@ -27,6 +27,11 @@ import { useKeyboardOffset } from './lib/useKeyboardOffset';
 import { api, resolveMediaUrl } from './lib/apiClient';
 import { auth } from './firebase';
 import GiftAnimationPlayer, { resolveGiftAnimationType } from './components/GiftAnimationPlayer';
+import {
+  hasGiftBeenPlayed,
+  markGiftPlayed,
+  markGiftsPlayed,
+} from './lib/giftPlaybackTracker';
 import RoomMusicDrawer, {
   type MusicPlaybackMode,
   type SharedMusicTrack,
@@ -644,9 +649,38 @@ export default function PartyRoomConnected({
   const giftComboResetTimer = useRef<number | null>(null);
   const [giftBanner, setGiftBanner] = useState<any>(null);
   const seenGiftIds = useRef<Set<string>>(new Set());
+  const hasHydratedGiftsRef = useRef<boolean>(false);
+  const enteredRoomAtMsRef = useRef<number>(Date.now());
+  const giftBannerTimerRef = useRef<number | null>(null);
+  const isMountedRef = useRef<boolean>(true);
 
   const cachedTokenRef = useRef<string>('');
   const hasLeftRef = useRef<boolean>(false);
+
+  // Reset per-visit gift playback state on room entry and immediately stop local animations on exit/unmount
+  useEffect(() => {
+    isMountedRef.current = true;
+    hasHydratedGiftsRef.current = false;
+    enteredRoomAtMsRef.current = Date.now();
+    seenGiftIds.current.clear();
+    setGiftAnimation(null);
+    setGiftAnimationQueue([]);
+    setGiftBanner(null);
+    return () => {
+      isMountedRef.current = false;
+      if (giftBannerTimerRef.current !== null) {
+        window.clearTimeout(giftBannerTimerRef.current);
+        giftBannerTimerRef.current = null;
+      }
+      if (giftComboResetTimer.current !== null) {
+        window.clearTimeout(giftComboResetTimer.current);
+        giftComboResetTimer.current = null;
+      }
+      setGiftAnimation(null);
+      setGiftAnimationQueue([]);
+      setGiftBanner(null);
+    };
+  }, [roomId]);
 
   const token = async () => {
     const t = await auth.currentUser?.getIdToken();
@@ -1237,6 +1271,7 @@ export default function PartyRoomConnected({
   };
 
   const showGiftAnimation = (gift: any) => {
+    if (hasLeftRef.current || !isMountedRef.current) return;
     const source = String(gift?.animationUrl || gift?.webmUrl || '');
     if (!source) return;
     const matched = giftCatalog.find((c: any) => c.id === gift?.giftId || c.id === gift?.id);
@@ -1251,18 +1286,22 @@ export default function PartyRoomConnected({
       : Number.isFinite(Number(matched?.volume))
         ? Number(matched.volume)
         : 1;
-    setGiftAnimationQueue((queue) => [
-      ...queue,
-      { ...gift, animationUrl: source, animationType, opacity, volume },
-    ]);
+    setGiftAnimationQueue((queue) => {
+      if (gift?.id && queue.some((item) => item?.id === gift.id)) return queue;
+      return [
+        ...queue,
+        { ...gift, animationUrl: source, animationType, opacity, volume },
+      ];
+    });
   };
 
   useEffect(() => {
+    if (hasLeftRef.current || !isMountedRef.current) return;
     if (giftAnimation || !giftAnimationQueue.length) return;
     let cancelled = false;
     const next = giftAnimationQueue[0];
     void getGiftPlaybackUrl(next.animationUrl, next.animationType).then((playbackUrl) => {
-      if (cancelled) return;
+      if (cancelled || hasLeftRef.current || !isMountedRef.current) return;
       setGiftAnimation({ ...next, animationUrl: playbackUrl });
       setGiftAnimationQueue((queue) => queue.slice(1));
     });
@@ -1636,14 +1675,53 @@ export default function PartyRoomConnected({
         setComments(chatData.data.comments || []);
 
         const incomingGifts = Array.isArray(state.data.latestGifts) ? state.data.latestGifts : [];
-        incomingGifts.forEach((gift: any) => {
-          if (!gift.id || seenGiftIds.current.has(gift.id)) return;
-          seenGiftIds.current.add(gift.id);
-          if (gift.senderUid === currentUid) return;
-          void showGiftAnimation(gift);
-          setGiftBanner(gift);
-          window.setTimeout(() => setGiftBanner((current: any) => current?.id === gift.id ? null : current), 4600);
-        });
+        if (!hasHydratedGiftsRef.current) {
+          // Initial snapshot on room join / re-join: silently mark all pre-existing
+          // broadcast gifts as seen so historical gifts NEVER replay upon entry or re-entry.
+          const existingIds: string[] = [];
+          incomingGifts.forEach((gift: any) => {
+            if (gift?.id) {
+              seenGiftIds.current.add(gift.id);
+              existingIds.push(gift.id);
+            }
+          });
+          if (existingIds.length) markGiftsPlayed(roomId, existingIds);
+          hasHydratedGiftsRef.current = true;
+        } else {
+          // Play brand-new live gifts strictly once each in chronological order
+          const orderedGifts = [...incomingGifts].reverse();
+          orderedGifts.forEach((gift: any) => {
+            if (!gift?.id) return;
+            if (seenGiftIds.current.has(gift.id) || hasGiftBeenPlayed(roomId, gift.id)) {
+              seenGiftIds.current.add(gift.id);
+              return;
+            }
+            seenGiftIds.current.add(gift.id);
+            markGiftPlayed(roomId, gift.id);
+
+            // Never play gifts created before this user entered the room
+            const giftCreatedMs = Number(
+              gift.createdAtMs || (gift.createdAt ? Date.parse(gift.createdAt) : 0),
+            );
+            if (giftCreatedMs > 0 && giftCreatedMs < enteredRoomAtMsRef.current - 2000) {
+              return;
+            }
+
+            // Sender already played their own gift once on send
+            if (gift.senderUid === currentUid) return;
+            if (hasLeftRef.current || !isMountedRef.current) return;
+
+            void showGiftAnimation(gift);
+            setGiftBanner(gift);
+            if (giftBannerTimerRef.current !== null) {
+              window.clearTimeout(giftBannerTimerRef.current);
+            }
+            giftBannerTimerRef.current = window.setTimeout(
+              () => setGiftBanner((current: any) => (current?.id === gift.id ? null : current)),
+              4600,
+            );
+          });
+        }
 
         // Deduplicated real-time Joining Announcement
         if (state.data.latestEntry?.id && !seenEntryIds.current.has(state.data.latestEntry.id)) {
@@ -1823,6 +1901,15 @@ export default function PartyRoomConnected({
 
   const leave = async () => {
     hasLeftRef.current = true;
+    // Immediately stop all local gift animations & banners for the leaving user
+    // (gifts remain active in the broadcast for everyone still inside the room)
+    if (giftBannerTimerRef.current !== null) {
+      window.clearTimeout(giftBannerTimerRef.current);
+      giftBannerTimerRef.current = null;
+    }
+    setGiftAnimation(null);
+    setGiftAnimationQueue([]);
+    setGiftBanner(null);
     if (musicAudioRef.current) {
       musicAudioRef.current.pause();
     }
@@ -2216,9 +2303,20 @@ export default function PartyRoomConnected({
           }
           const sentGifts = Array.isArray(response.data?.gifts) ? response.data.gifts : (response.data?.gift ? [response.data.gift] : []);
           sentGifts.forEach((gift: any) => {
+            if (gift?.id) {
+              seenGiftIds.current.add(gift.id);
+              markGiftPlayed(roomId, gift.id);
+            }
+            if (hasLeftRef.current || !isMountedRef.current) return;
             showGiftAnimation(gift);
             setGiftBanner(gift);
-            window.setTimeout(() => setGiftBanner((current: any) => current?.id === gift.id ? null : current), 4600);
+            if (giftBannerTimerRef.current !== null) {
+              window.clearTimeout(giftBannerTimerRef.current);
+            }
+            giftBannerTimerRef.current = window.setTimeout(
+              () => setGiftBanner((current: any) => (current?.id === gift.id ? null : current)),
+              4600,
+            );
           });
         } catch (e) {
           pendingGiftCoins.current = Math.max(0, pendingGiftCoins.current - nextCost);
