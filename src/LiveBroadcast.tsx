@@ -4,10 +4,12 @@ import AgoraRTC, {
   type IBufferSourceAudioTrack,
   type ICameraVideoTrack,
   type IMicrophoneAudioTrack,
+  type IRemoteAudioTrack,
   type IRemoteVideoTrack,
 } from 'agora-rtc-sdk-ng';
 import {
   createLiveAgoraClient,
+  createProductionMicTrack,
   safeLeaveAgoraClient,
   startSharedRtcMusicTrack,
   stopSharedRtcMusicTrack,
@@ -92,16 +94,21 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
   const clientRef = useRef<IAgoraRTCClient | null>(null);
   const tracksRef = useRef<(IMicrophoneAudioTrack | ICameraVideoTrack)[]>([]);
   const remoteVideoMapRef = useRef<Map<number, IRemoteVideoTrack>>(new Map());
+  const remoteAudioMapRef = useRef<Map<number, IRemoteAudioTrack>>(new Map());
   const activeChannelRef = useRef('');
   const switchingChannelRef = useRef(false);
   const liveIdRef = useRef('');
   const currentUidRef = useRef('');
   const cachedTokenRef = useRef('');
   const hasEndedRef = useRef(false);
+  const micOnRef = useRef(true);
+  const cameraOnRef = useRef(true);
 
   const [profile, setProfile] = useState<any>({});
   const [micOn, setMicOn] = useState(true);
   const [cameraOn, setCameraOn] = useState(true);
+  const [muteOpponentBusy, setMuteOpponentBusy] = useState(false);
+  const [localOpponentMuted, setLocalOpponentMuted] = useState(false);
   const [busy, setBusy] = useState(true);
   const [elapsed, setElapsed] = useState(0);
   const [viewers, setViewers] = useState(0);
@@ -170,6 +177,28 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
   const isCohost = Boolean(cohostSession && cohostSession.status !== 'ended');
   const myUid = currentUidRef.current || auth.currentUser?.uid || '';
 
+  const isOpponentMutedForSession = useCallback((session: PkSessionData | null) => {
+    if (!session || session.status === 'ended') return false;
+    const uid = currentUidRef.current || auth.currentUser?.uid || '';
+    const amLeft = String(session.leftUid || '') === uid;
+    return amLeft ? Boolean(session.leftMutedRight) : Boolean(session.rightMutedLeft);
+  }, []);
+
+  const syncRemoteAudioMute = useCallback(
+    (sessionOverride?: PkSessionData | null) => {
+      const session = sessionOverride !== undefined ? sessionOverride : cohostSessionRef.current;
+      const shouldMute = isOpponentMutedForSession(session);
+      for (const audioTrack of remoteAudioMapRef.current.values()) {
+        try {
+          audioTrack.setVolume(shouldMute ? 0 : 100);
+        } catch {
+          // ignore transient track state errors
+        }
+      }
+    },
+    [isOpponentMutedForSession]
+  );
+
   const playVideoStreams = useCallback(() => {
     const camTrack = tracksRef.current[1] as ICameraVideoTrack | undefined;
     const session = cohostSessionRef.current;
@@ -185,8 +214,9 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
     }
     const uid = currentUidRef.current || auth.currentUser?.uid || '';
     const amLeft = session.leftUid === uid;
-    const myContainer = amLeft ? leftVideoRef.current : rightVideoRef.current;
-    const partnerContainer = amLeft ? rightVideoRef.current : leftVideoRef.current;
+    // Perspective rule: current host is ALWAYS on LEFT, opponent is ALWAYS on RIGHT
+    const myContainer = leftVideoRef.current;
+    const partnerContainer = rightVideoRef.current;
     const partnerAgoraUid = Number(amLeft ? session.rightAgoraUid : session.leftAgoraUid);
 
     if (camTrack && myContainer) {
@@ -213,6 +243,7 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
       client.on('user-left', (remote) => {
         const rUid = Number(remote.uid);
         remoteVideoMapRef.current.delete(rUid);
+        remoteAudioMapRef.current.delete(rUid);
         setRemoteTick((t) => t + 1);
       });
       client.on('user-published', async (remote, mediaType) => {
@@ -223,21 +254,69 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
             remoteVideoMapRef.current.set(rUid, remote.videoTrack as IRemoteVideoTrack);
             setRemoteTick((t) => t + 1);
           }
-          if (mediaType === 'audio') {
-            remote.audioTrack?.play();
+          if (mediaType === 'audio' && remote.audioTrack) {
+            remoteAudioMapRef.current.set(rUid, remote.audioTrack);
+            try {
+              const rtcAny = AgoraRTC as any;
+              if (typeof rtcAny.resumeAudioContext === 'function') {
+                void rtcAny.resumeAudioContext();
+              }
+            } catch {
+              // ignore
+            }
+            const shouldMute = isOpponentMutedForSession(cohostSessionRef.current);
+            remote.audioTrack.setVolume(shouldMute ? 0 : 100);
+            remote.audioTrack.play();
+            setRemoteTick((t) => t + 1);
           }
         } catch {
           // ignore transient subscribe errors
         }
       });
       client.on('user-unpublished', (remote, mediaType) => {
+        const rUid = Number(remote.uid);
         if (mediaType === 'video') {
-          remoteVideoMapRef.current.delete(Number(remote.uid));
+          remoteVideoMapRef.current.delete(rUid);
           setRemoteTick((t) => t + 1);
+        }
+        if (mediaType === 'audio') {
+          remoteAudioMapRef.current.delete(rUid);
         }
       });
     },
-    []
+    [isOpponentMutedForSession]
+  );
+
+  const subscribeExistingRemoteUsers = useCallback(
+    async (client: IAgoraRTCClient) => {
+      for (const ru of client.remoteUsers || []) {
+        const rUid = Number(ru.uid);
+        if (ru.hasVideo) {
+          if (!ru.videoTrack) {
+            await client.subscribe(ru, 'video').catch(() => undefined);
+          }
+          if (ru.videoTrack) {
+            remoteVideoMapRef.current.set(rUid, ru.videoTrack as IRemoteVideoTrack);
+          }
+        }
+        if (ru.hasAudio) {
+          if (!ru.audioTrack) {
+            await client.subscribe(ru, 'audio').catch(() => undefined);
+          }
+          if (ru.audioTrack) {
+            remoteAudioMapRef.current.set(rUid, ru.audioTrack);
+            const shouldMute = isOpponentMutedForSession(cohostSessionRef.current);
+            ru.audioTrack.setVolume(shouldMute ? 0 : 100);
+            try {
+              ru.audioTrack.play();
+            } catch {
+              // ignore autoplay block until next gesture
+            }
+          }
+        }
+      }
+    },
+    [isOpponentMutedForSession]
   );
 
   const switchAgoraChannel = useCallback(
@@ -245,9 +324,21 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
       if (!rtc.channel || rtc.channel === activeChannelRef.current || switchingChannelRef.current) return;
       switchingChannelRef.current = true;
       try {
+        try {
+          const rtcAny = AgoraRTC as any;
+          if (typeof rtcAny.resumeAudioContext === 'function') {
+            void rtcAny.resumeAudioContext();
+          }
+        } catch {
+          // ignore
+        }
         const oldClient = clientRef.current;
         remoteVideoMapRef.current.clear();
+        remoteAudioMapRef.current.clear();
         if (oldClient) {
+          if (oldClient.connectionState === 'CONNECTED' && tracksRef.current.length > 0) {
+            await oldClient.unpublish(tracksRef.current).catch(() => undefined);
+          }
           clientRef.current = null;
           await safeLeaveAgoraClient(oldClient);
         }
@@ -256,19 +347,53 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
         attachClientListeners(nextClient);
         await nextClient.setClientRole('host');
         await nextClient.join(rtc.appId, rtc.channel, rtc.token, rtc.uid);
-        activeChannelRef.current = rtc.channel;
-        if (tracksRef.current.length > 0) {
-          await nextClient.publish(tracksRef.current);
+
+        // Ensure microphone track is healthy & re-created if ended during teardown
+        const currentMic = tracksRef.current[0] as IMicrophoneAudioTrack | undefined;
+        const micReadyState = currentMic?.getMediaStreamTrack?.()?.readyState;
+        if (!currentMic || micReadyState === 'ended') {
+          try {
+            const freshMic = await createProductionMicTrack();
+            await freshMic.setEnabled(micOnRef.current);
+            tracksRef.current[0] = freshMic;
+          } catch {
+            // keep whatever exists if browser blocks mic re-acquire
+          }
         }
+
+        // Publish each ENABLED track individually so disabled Cam Off NEVER prevents Mic audio from publishing!
+        for (const tr of tracksRef.current) {
+          if (!tr) continue;
+          if (tr.enabled && !nextClient.localTracks.includes(tr)) {
+            await nextClient.publish(tr).catch(() => undefined);
+          }
+        }
+        activeChannelRef.current = rtc.channel;
+        await subscribeExistingRemoteUsers(nextClient);
         setRemoteTick((t) => t + 1);
       } catch (e) {
+        activeChannelRef.current = '';
         notify(e instanceof Error ? e.message : 'Could not switch live channel.');
       } finally {
         switchingChannelRef.current = false;
       }
     },
-    [attachClientListeners, notify]
+    [attachClientListeners, notify, subscribeExistingRemoteUsers]
   );
+
+  // Sync opponent mute state to remote audio tracks immediately
+  useEffect(() => {
+    setLocalOpponentMuted(isOpponentMutedForSession(cohostSession));
+    syncRemoteAudioMute(cohostSession);
+  }, [
+    isCohost,
+    cohostSession,
+    cohostSession?.leftMutedRight,
+    cohostSession?.rightMutedLeft,
+    remoteTick,
+    isOpponentMutedForSession,
+    syncRemoteAudioMute,
+  ]);
 
   // Re-bind local + partner video containers whenever 1v1 mode or remote tracks change
   useEffect(() => {
@@ -312,7 +437,17 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
           await safeLeaveAgoraClient(client);
           return;
         }
-        const tracks = await AgoraRTC.createMicrophoneAndCameraTracks();
+        let tracks: (IMicrophoneAudioTrack | ICameraVideoTrack)[];
+        try {
+          tracks = await AgoraRTC.createMicrophoneAndCameraTracks({
+            AEC: true,
+            ANS: true,
+            AGC: true,
+            encoderConfig: 'speech_standard',
+          });
+        } catch {
+          tracks = await AgoraRTC.createMicrophoneAndCameraTracks();
+        }
         if (cancelled) {
           tracks.forEach((t) => {
             t.stop();
@@ -325,6 +460,7 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
         tracksRef.current = tracks;
         if (soloVideoRef.current) tracks[1].play(soloVideoRef.current);
         await client.publish(tracks);
+        await subscribeExistingRemoteUsers(client);
         setBusy(false);
       } catch (e) {
         if (!cancelled) {
@@ -339,6 +475,7 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
     return () => {
       cancelled = true;
       remoteVideoMapRef.current.clear();
+      remoteAudioMapRef.current.clear();
       try { rtcMusicTrackRef.current?.stopProcessAudioBuffer(); } catch { /* ignore */ }
       try { rtcMusicTrackRef.current?.stop(); } catch { /* ignore */ }
       try { rtcMusicTrackRef.current?.close(); } catch { /* ignore */ }
@@ -356,7 +493,7 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
       clientRef.current = null;
       void safeLeaveAgoraClient(activeClient);
     };
-  }, [title, attachClientListeners, notify]);
+  }, [title, attachClientListeners, subscribeExistingRemoteUsers, notify]);
 
   const loadPkMvps = useCallback(async () => {
     try {
@@ -702,11 +839,60 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
     }
   };
 
+  const toggleMuteOpponent = async () => {
+    if (!cohostSession?.id || muteOpponentBusy) return;
+    const nextMuted = !localOpponentMuted;
+    const uid = currentUidRef.current || auth.currentUser?.uid || '';
+    const amLeft = String(cohostSession.leftUid || '') === uid;
+    const field = amLeft ? 'leftMutedRight' : 'rightMutedLeft';
+    const optimisticSession: PkSessionData = { ...cohostSession, [field]: nextMuted };
+    setLocalOpponentMuted(nextMuted);
+    setCohostSession(optimisticSession);
+    syncRemoteAudioMute(optimisticSession);
+    setMuteOpponentBusy(true);
+    try {
+      const firebaseToken = await auth.currentUser?.getIdToken();
+      if (firebaseToken) {
+        const r = await api.post('/api/live/pk/mute-opponent', {
+          firebaseToken,
+          sessionId: cohostSession.id,
+          muted: nextMuted,
+        });
+        if (r.data?.session) {
+          setCohostSession(r.data.session);
+          syncRemoteAudioMute(r.data.session);
+        }
+      }
+      notify(nextMuted ? 'Opponent muted for you & your viewers.' : 'Opponent audio unmuted.');
+    } catch (e) {
+      // Revert on API error
+      const revertedSession: PkSessionData = { ...cohostSession, [field]: !nextMuted };
+      setLocalOpponentMuted(!nextMuted);
+      setCohostSession(revertedSession);
+      syncRemoteAudioMute(revertedSession);
+      notify(e instanceof Error ? e.message : 'Could not update mute state.');
+    } finally {
+      setMuteOpponentBusy(false);
+    }
+  };
+
   const toggleMic = async () => {
-    const t = tracksRef.current[0];
+    let t = tracksRef.current[0] as IMicrophoneAudioTrack | undefined;
     const next = !micOn;
+    micOnRef.current = next;
+    if (!t && next) {
+      try {
+        t = await createProductionMicTrack();
+        tracksRef.current[0] = t;
+      } catch {
+        // ignore mic recreate error
+      }
+    }
     if (t) {
       await t.setEnabled(next);
+      if (next && clientRef.current?.connectionState === 'CONNECTED' && !clientRef.current.localTracks.includes(t)) {
+        await clientRef.current.publish(t).catch(() => undefined);
+      }
     }
     setMicOn(next);
     try {
@@ -720,10 +906,14 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
   };
 
   const toggleCamera = async () => {
-    const t = tracksRef.current[1];
+    const t = tracksRef.current[1] as ICameraVideoTrack | undefined;
     const next = !cameraOn;
+    cameraOnRef.current = next;
     if (t) {
       await t.setEnabled(next);
+      if (next && clientRef.current?.connectionState === 'CONNECTED' && !clientRef.current.localTracks.includes(t)) {
+        await clientRef.current.publish(t).catch(() => undefined);
+      }
     }
     setCameraOn(next);
     try {
@@ -1255,15 +1445,19 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
             session={cohostSession!}
             isHost={true}
             currentUid={myUid}
+            primaryHostUid={myUid}
             leftVideoRef={leftVideoRef}
             rightVideoRef={rightVideoRef}
             showPreMatchInviteCard={showPreMatchCard}
             pkBusy={pkBusy}
+            opponentMuted={localOpponentMuted}
+            muteBusy={muteOpponentBusy}
             mvps={mvps}
             onSendPkRequest={() => void sendPkChallenge()}
             onCancelPreMatchCard={() => setShowPreMatchCard(false)}
             onRespondPk={(decision) => void respondPkChallenge(decision)}
             onReturnToCohost={() => void returnToCohostOnly()}
+            onToggleMuteOpponent={() => void toggleMuteOpponent()}
           />
         </div>
       )}
@@ -1580,19 +1774,26 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
 
             {isCohost ? (
               <div className="pp-cohost-active-box">
-                <div className="pp-cohost-pair-preview">
-                  <div>
-                    <img src={cohostSession?.leftHost?.photoURL || '/resources/pardais-party-app-icon.png'} alt="" referrerPolicy="no-referrer" />
-                    <b>{cohostSession?.leftHost?.displayName}</b>
-                    <small>LV.{Number(cohostSession?.leftHost?.level ?? 0)}</small>
-                  </div>
-                  <span className="pp-cohost-pair-vs">1v1</span>
-                  <div>
-                    <img src={cohostSession?.rightHost?.photoURL || '/resources/pardais-party-app-icon.png'} alt="" referrerPolicy="no-referrer" />
-                    <b>{cohostSession?.rightHost?.displayName}</b>
-                    <small>LV.{Number(cohostSession?.rightHost?.level ?? 0)}</small>
-                  </div>
-                </div>
+                {(() => {
+                  const amLeftHost = cohostSession?.leftUid === myUid;
+                  const selfHost = amLeftHost ? cohostSession?.leftHost : cohostSession?.rightHost;
+                  const oppHost = amLeftHost ? cohostSession?.rightHost : cohostSession?.leftHost;
+                  return (
+                    <div className="pp-cohost-pair-preview">
+                      <div>
+                        <img src={selfHost?.photoURL || '/resources/pardais-party-app-icon.png'} alt="" referrerPolicy="no-referrer" />
+                        <b>{selfHost?.displayName}</b>
+                        <small>LV.{Number(selfHost?.level ?? 0)}</small>
+                      </div>
+                      <span className="pp-cohost-pair-vs">1v1</span>
+                      <div>
+                        <img src={oppHost?.photoURL || '/resources/pardais-party-app-icon.png'} alt="" referrerPolicy="no-referrer" />
+                        <b>{oppHost?.displayName}</b>
+                        <small>LV.{Number(oppHost?.level ?? 0)}</small>
+                      </div>
+                    </div>
+                  );
+                })()}
                 <div className="pp-cohost-active-actions">
                   {cohostSession?.status === 'cohost' && (
                     <button

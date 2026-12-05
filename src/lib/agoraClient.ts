@@ -6,6 +6,40 @@ import AgoraRTC, {
 } from 'agora-rtc-sdk-ng';
 
 let configured = false;
+let autoplayUnlockAttached = false;
+
+function attachIosAudioAutoplayUnlock() {
+  if (autoplayUnlockAttached || typeof window === 'undefined') return;
+  autoplayUnlockAttached = true;
+
+  const resumeAudio = () => {
+    autoplayUnlockAttached = false;
+    window.removeEventListener('pointerdown', resumeAudio, true);
+    window.removeEventListener('touchstart', resumeAudio, true);
+    window.removeEventListener('click', resumeAudio, true);
+    try {
+      const rtcAny = AgoraRTC as any;
+      if (typeof rtcAny.resumeAudioContext === 'function') {
+        void rtcAny.resumeAudioContext();
+      }
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (AudioCtx) {
+        const ctx = new AudioCtx();
+        if (ctx.state === 'suspended') {
+          void ctx.resume().then(() => ctx.close().catch(() => undefined)).catch(() => undefined);
+        } else {
+          void ctx.close().catch(() => undefined);
+        }
+      }
+    } catch {
+      // Ignore AudioContext unlock errors
+    }
+  };
+
+  window.addEventListener('pointerdown', resumeAudio, { capture: true, passive: true });
+  window.addEventListener('touchstart', resumeAudio, { capture: true, passive: true });
+  window.addEventListener('click', resumeAudio, { capture: true, passive: true });
+}
 
 export function getConfiguredAgoraRTC() {
   if (!configured) {
@@ -13,8 +47,11 @@ export function getConfiguredAgoraRTC() {
     try {
       AgoraRTC.disableLogUpload();
       AgoraRTC.setLogLevel(4);
+      AgoraRTC.onAutoplayFailed = () => {
+        attachIosAudioAutoplayUnlock();
+      };
     } catch {
-      // Ignore if SDK runtime does not expose log controls
+      // Ignore if SDK runtime does not expose log or autoplay controls
     }
   }
   return AgoraRTC;

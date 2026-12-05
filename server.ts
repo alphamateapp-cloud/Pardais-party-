@@ -1,7 +1,7 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { handler, uploadReelViaServerProxy, uploadGiftMediaAsAdmin, fetchGiftMediaByParam, verifyRealtimeAuthToken } from './backend/index.ts';
+import { handler, uploadReelViaServerProxy, uploadGiftMediaAsAdmin, fetchGiftMediaByParam, uploadChatMediaViaServerProxy, fetchChatMediaById, verifyRealtimeAuthToken, isBackendInFallbackMode } from './backend/index.ts';
 import { mountRouter } from './backend/httpRouter.ts';
 import { attachRealtimeWebSocketServer, closeRealtimeWebSocketServer } from './backend/realtimeHub.ts';
 
@@ -9,6 +9,27 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
+const isRailwayRuntime = Boolean(
+  process.env.RAILWAY_PROJECT_ID ||
+  process.env.RAILWAY_ENVIRONMENT ||
+  process.env.RAILWAY_PUBLIC_DOMAIN ||
+  process.env.RAILWAY_SERVICE_ID
+);
+const PREVIEW_UPSTREAM_API_BASE = String(
+  process.env.PREVIEW_UPSTREAM_API_BASE || 'https://api.pardaisparty.soulverseapps.com'
+).trim().replace(/\/$/, '');
+
+async function shouldBridgeToRailwayPreview(req: Request): Promise<boolean> {
+  if (isRailwayRuntime) return false;
+  if (process.env.DISABLE_PREVIEW_RAILWAY_BRIDGE === 'true') return false;
+  if (!PREVIEW_UPSTREAM_API_BASE) return false;
+  if (req.headers['x-pardais-preview-proxy'] === '1') return false;
+  const host = String(req.headers.host || '').toLowerCase();
+  if (host.includes('pardaisparty.soulverseapps.com') || host.includes('railway.app')) return false;
+  const reqPath = String(req.originalUrl || req.url || '').split('?')[0];
+  if (reqPath === '/api/_healthcheck' || reqPath === '/api/public/runtime-config') return false;
+  return isBackendInFallbackMode();
+}
 
 function parseAllowedOrigins(): Set<string> {
   const defaults = ['https://pardaisparty.soulverseapps.com'];
@@ -42,7 +63,7 @@ async function startServer() {
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Device-Id,X-Reel-Key,X-Gift-Kind,X-Gift-Filename');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Device-Id,X-Reel-Key,X-Gift-Kind,X-Gift-Filename,X-Chat-Kind,X-Chat-Filename');
       if (req.method === 'OPTIONS') {
         res.status(204).end();
         return;
@@ -63,10 +84,33 @@ async function startServer() {
     }),
     async (req: Request, res: Response) => {
       try {
+        const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        if (await shouldBridgeToRailwayPreview(req)) {
+          const upstreamHeaders: Record<string, string> = {
+            'x-pardais-preview-proxy': '1',
+            'content-type': String(req.headers['content-type'] || 'video/mp4'),
+          };
+          for (const h of ['authorization', 'x-device-id', 'x-reel-key']) {
+            const val = req.headers[h];
+            if (typeof val === 'string' && val.trim()) upstreamHeaders[h] = val;
+          }
+          const upstream = await fetch(`${PREVIEW_UPSTREAM_API_BASE}${req.originalUrl}`, {
+            method: 'POST',
+            headers: upstreamHeaders,
+            body: new Uint8Array(bodyBuf),
+            signal: AbortSignal.timeout(60000),
+          });
+          const respBuf = Buffer.from(await upstream.arrayBuffer());
+          const ct = upstream.headers.get('content-type');
+          if (ct) res.setHeader('Content-Type', ct);
+          res.setHeader('X-Pardais-Data-Source', 'railway-live');
+          res.setHeader('Content-Length', String(respBuf.length));
+          res.status(upstream.status).end(respBuf);
+          return;
+        }
         const authHeader = String(req.headers.authorization || '');
         const key = String(req.headers['x-reel-key'] || req.query?.key || '').trim();
         const contentType = String(req.headers['content-type'] || 'video/mp4');
-        const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
         const result = await uploadReelViaServerProxy({
           authorizationHeader: authHeader,
           key,
@@ -91,13 +135,36 @@ async function startServer() {
     }),
     async (req: Request, res: Response) => {
       try {
+        const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        if (await shouldBridgeToRailwayPreview(req)) {
+          const upstreamHeaders: Record<string, string> = {
+            'x-pardais-preview-proxy': '1',
+            'content-type': String(req.headers['content-type'] || 'application/octet-stream'),
+          };
+          for (const h of ['authorization', 'x-device-id', 'x-gift-kind', 'x-gift-filename']) {
+            const val = req.headers[h];
+            if (typeof val === 'string' && val.trim()) upstreamHeaders[h] = val;
+          }
+          const upstream = await fetch(`${PREVIEW_UPSTREAM_API_BASE}${req.originalUrl}`, {
+            method: 'POST',
+            headers: upstreamHeaders,
+            body: new Uint8Array(bodyBuf),
+            signal: AbortSignal.timeout(45000),
+          });
+          const respBuf = Buffer.from(await upstream.arrayBuffer());
+          const ct = upstream.headers.get('content-type');
+          if (ct) res.setHeader('Content-Type', ct);
+          res.setHeader('X-Pardais-Data-Source', 'railway-live');
+          res.setHeader('Content-Length', String(respBuf.length));
+          res.status(upstream.status).end(respBuf);
+          return;
+        }
         const authHeader = String(req.headers.authorization || '');
         const kind = String(req.headers['x-gift-kind'] || req.query?.kind || 'animation').trim();
         const rawFileName = String(req.headers['x-gift-filename'] || req.query?.filename || '').trim();
         let fileName = rawFileName;
         try { fileName = decodeURIComponent(rawFileName); } catch { /* ignore */ }
         const contentType = String(req.headers['content-type'] || 'application/octet-stream');
-        const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
         const result = await uploadGiftMediaAsAdmin({
           authorizationHeader: authHeader,
           kind,
@@ -117,6 +184,31 @@ async function startServer() {
   // Public streaming endpoint for Gift PNG thumbnails and SVGA / WebM animations (with Range support)
   app.get('/api/gifts/media/:mediaId', async (req: Request, res: Response) => {
     try {
+      if (await shouldBridgeToRailwayPreview(req)) {
+        const upstreamHeaders: Record<string, string> = { 'x-pardais-preview-proxy': '1' };
+        if (typeof req.headers.range === 'string' && req.headers.range) {
+          upstreamHeaders.range = req.headers.range;
+        }
+        const upstream = await fetch(`${PREVIEW_UPSTREAM_API_BASE}${req.originalUrl}`, {
+          method: 'GET',
+          headers: upstreamHeaders,
+          signal: AbortSignal.timeout(15000),
+        });
+        if (upstream.ok || upstream.status === 206) {
+          const buf = Buffer.from(await upstream.arrayBuffer());
+          const ct = upstream.headers.get('content-type');
+          const cr = upstream.headers.get('content-range');
+          const cc = upstream.headers.get('cache-control');
+          if (ct) res.setHeader('Content-Type', ct);
+          if (cr) res.setHeader('Content-Range', cr);
+          if (cc) res.setHeader('Cache-Control', cc);
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+          res.setHeader('Content-Length', String(buf.length));
+          res.status(upstream.status).end(buf);
+          return;
+        }
+      }
       const media = await fetchGiftMediaByParam(String(req.params.mediaId || ''));
       if (!media) {
         res.status(404).json({ error: 'Gift media not found.' });
@@ -155,7 +247,145 @@ async function startServer() {
     }
   });
 
-  app.use(express.json({ limit: '20mb' }));
+  // Raw binary upload for Chat media (photos, voice notes, and videos up to 50 MB)
+  app.post(
+    '/api/chat/upload-binary',
+    express.raw({
+      type: [
+        'image/*',
+        'audio/*',
+        'video/*',
+        'application/octet-stream',
+        '*/*',
+      ],
+      limit: '52mb',
+    }),
+    async (req: Request, res: Response) => {
+      try {
+        const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        if (await shouldBridgeToRailwayPreview(req)) {
+          const upstreamHeaders: Record<string, string> = {
+            'x-pardais-preview-proxy': '1',
+            'content-type': String(req.headers['content-type'] || 'application/octet-stream'),
+          };
+          for (const h of ['authorization', 'x-device-id', 'x-chat-kind', 'x-chat-filename']) {
+            const val = req.headers[h];
+            if (typeof val === 'string' && val.trim()) upstreamHeaders[h] = val;
+          }
+          const upstream = await fetch(`${PREVIEW_UPSTREAM_API_BASE}${req.originalUrl}`, {
+            method: 'POST',
+            headers: upstreamHeaders,
+            body: new Uint8Array(bodyBuf),
+            signal: AbortSignal.timeout(60000),
+          });
+          if (!(upstream.status === 404)) {
+            const respBuf = Buffer.from(await upstream.arrayBuffer());
+            const ct = upstream.headers.get('content-type');
+            if (ct) res.setHeader('Content-Type', ct);
+            res.setHeader('X-Pardais-Data-Source', 'railway-live');
+            res.setHeader('Content-Length', String(respBuf.length));
+            res.status(upstream.status).end(respBuf);
+            return;
+          }
+        }
+        const authHeader = String(req.headers.authorization || '');
+        const kind = String(req.headers['x-chat-kind'] || req.query?.kind || 'video').trim();
+        const rawFileName = String(req.headers['x-chat-filename'] || req.query?.filename || '').trim();
+        let fileName = rawFileName;
+        try { fileName = decodeURIComponent(rawFileName); } catch { /* ignore */ }
+        const contentType = String(req.headers['content-type'] || 'application/octet-stream');
+        const result = await uploadChatMediaViaServerProxy({
+          authorizationHeader: authHeader,
+          kind,
+          fileName,
+          contentType,
+          buffer: bodyBuf,
+        });
+        res.status(200).json(result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Could not upload chat media.';
+        const status = /sign in/i.test(msg) ? 401 : /choose|must be|invalid|unsupported/i.test(msg) ? 400 : 500;
+        res.status(status).json({ error: msg });
+      }
+    },
+  );
+
+  // Streaming endpoint for Chat photos, voice notes & videos (full HTTP 206 Range support for iOS Safari & Android)
+  app.get('/api/chat/media/:mediaId', async (req: Request, res: Response) => {
+    try {
+      if (await shouldBridgeToRailwayPreview(req)) {
+        const upstreamHeaders: Record<string, string> = { 'x-pardais-preview-proxy': '1' };
+        if (typeof req.headers.range === 'string' && req.headers.range) {
+          upstreamHeaders.range = req.headers.range;
+        }
+        const upstream = await fetch(`${PREVIEW_UPSTREAM_API_BASE}${req.originalUrl}`, {
+          method: 'GET',
+          headers: upstreamHeaders,
+          signal: AbortSignal.timeout(20000),
+        });
+        if (upstream.ok || upstream.status === 206) {
+          const buf = Buffer.from(await upstream.arrayBuffer());
+          const ct = upstream.headers.get('content-type');
+          const cr = upstream.headers.get('content-range');
+          const cc = upstream.headers.get('cache-control');
+          if (ct) res.setHeader('Content-Type', ct);
+          if (cr) res.setHeader('Content-Range', cr);
+          if (cc) res.setHeader('Cache-Control', cc);
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+          res.setHeader('Content-Length', String(buf.length));
+          res.status(upstream.status).end(buf);
+          return;
+        }
+      }
+      const media = await fetchChatMediaById(String(req.params.mediaId || ''));
+      if (!media) {
+        res.status(404).json({ error: 'Chat media not found.' });
+        return;
+      }
+      const total = media.buffer.length;
+      res.setHeader('Content-Type', media.contentType);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+
+      const rangeHeader = String(req.headers.range || '');
+      if (rangeHeader && rangeHeader.startsWith('bytes=')) {
+        const [startStr, endStr] = rangeHeader.replace(/^bytes=/, '').split('-');
+        const start = startStr ? Math.max(0, parseInt(startStr, 10)) : 0;
+        const end = endStr ? Math.min(total - 1, parseInt(endStr, 10)) : total - 1;
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= total) {
+          res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+          return;
+        }
+        const chunk = media.buffer.subarray(start, end + 1);
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+        res.setHeader('Content-Length', String(chunk.length));
+        res.end(chunk);
+        return;
+      }
+
+      res.status(200);
+      res.setHeader('Content-Length', String(total));
+      res.end(media.buffer);
+    } catch (err) {
+      console.error('[ChatMedia GET error]:', err);
+      res.status(500).json({ error: 'Could not load chat media.' });
+    }
+  });
+
+  app.use(
+    express.json({
+      limit: '20mb',
+      verify: (req: any, _res, buf) => {
+        if (buf && buf.length > 0) {
+          req.rawBody = Buffer.from(buf);
+        }
+      },
+    }),
+  );
   app.use(express.urlencoded({ extended: true, limit: '20mb' }));
 
   // Railway & uptime healthcheck endpoint
@@ -166,6 +396,93 @@ async function startServer() {
       service: 'pardais-party',
       uptime: Math.round(process.uptime()),
     });
+  });
+
+  // In local AI Studio preview without gen-lang-client-0468444352 Admin credentials,
+  // bridge /api requests to the live Railway backend so preview shows the exact live Railway data.
+  // Automatically falls back to local routes when testing newly added endpoints not yet deployed on Railway.
+  app.use('/api', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      if (!(await shouldBridgeToRailwayPreview(req))) {
+        next();
+        return;
+      }
+
+      const targetUrl = `${PREVIEW_UPSTREAM_API_BASE}${req.originalUrl}`;
+      const forwardHeaders: Record<string, string> = {
+        'x-pardais-preview-proxy': '1',
+      };
+      for (const headerName of ['authorization', 'x-device-id', 'content-type', 'accept', 'range']) {
+        const val = req.headers[headerName];
+        if (typeof val === 'string' && val.trim()) {
+          forwardHeaders[headerName] = val;
+        }
+      }
+
+      const method = String(req.method || 'GET').toUpperCase();
+      let requestBody: BodyInit | undefined;
+      if (method !== 'GET' && method !== 'HEAD') {
+        const rawBody = (req as any).rawBody;
+        if (Buffer.isBuffer(rawBody) && rawBody.length > 0) {
+          requestBody = new Uint8Array(rawBody);
+        } else if (req.body && typeof req.body === 'object' && Object.keys(req.body).length > 0) {
+          requestBody = JSON.stringify(req.body);
+          if (!forwardHeaders['content-type']) {
+            forwardHeaders['content-type'] = 'application/json';
+          }
+        }
+      }
+
+      let upstream: globalThis.Response | undefined;
+      let lastBridgeErr: unknown;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          upstream = await fetch(targetUrl, {
+            method,
+            headers: forwardHeaders,
+            body: requestBody,
+            signal: AbortSignal.timeout(28000),
+          });
+          lastBridgeErr = undefined;
+          break;
+        } catch (err) {
+          lastBridgeErr = err;
+          if (attempt < 2) {
+            await new Promise((resolve) => setTimeout(resolve, 450));
+          }
+        }
+      }
+      if (!upstream) {
+        throw lastBridgeErr ?? new Error('Could not reach live Railway backend.');
+      }
+
+      const responseBuf = Buffer.from(await upstream.arrayBuffer());
+      if (upstream.status === 404) {
+        const previewText = responseBuf.toString('utf8', 0, Math.min(responseBuf.length, 300));
+        if (previewText.includes('API route not found') || previewText.includes(`Cannot ${method}`)) {
+          next();
+          return;
+        }
+      }
+
+      const contentType = upstream.headers.get('content-type');
+      const cacheControl = upstream.headers.get('cache-control');
+      const contentRange = upstream.headers.get('content-range');
+      const acceptRanges = upstream.headers.get('accept-ranges');
+      if (contentType) res.setHeader('Content-Type', contentType);
+      if (cacheControl) res.setHeader('Cache-Control', cacheControl);
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+      if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
+      res.setHeader('X-Pardais-Data-Source', 'railway-live');
+      res.setHeader('Content-Length', String(responseBuf.length));
+      res.status(upstream.status).end(responseBuf);
+    } catch (bridgeErr) {
+      const msg = bridgeErr instanceof Error ? bridgeErr.message : String(bridgeErr);
+      console.warn('[Preview Railway Bridge] Upstream request failed:', req.originalUrl, msg);
+      res.status(502).json({
+        error: 'Live Railway server is temporarily unreachable. Please tap Refresh.',
+      });
+    }
   });
 
   // Mount backend API routes

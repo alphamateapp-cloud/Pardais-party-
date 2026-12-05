@@ -84,6 +84,39 @@ if (!variables.includes('rgcfaIncludeGoogle')) {
 }
 fs.writeFileSync(variablesPath, variables);
 
+const rootGoogleServicesPath = path.resolve('google-services.json');
+const androidGoogleServicesPath = path.resolve('android/app/google-services.json');
+const rootGradlePath = path.resolve('android/build.gradle');
+
+if (!fs.existsSync(rootGoogleServicesPath)) {
+  throw new Error('Root google-services.json is missing. Place Firebase Android google-services.json in repository root.');
+}
+const googleServices = JSON.parse(fs.readFileSync(rootGoogleServicesPath, 'utf8'));
+const pardaisClient = Array.isArray(googleServices?.client)
+  ? googleServices.client.find((entry) => entry?.client_info?.android_client_info?.package_name === 'com.pardaisparty.app')
+  : null;
+if (!pardaisClient) {
+  throw new Error('google-services.json does not contain an Android client entry for com.pardaisparty.app.');
+}
+const webOAuthClient = Array.isArray(pardaisClient?.oauth_client)
+  ? pardaisClient.oauth_client.find((entry) => Number(entry?.client_type) === 3 && entry?.client_id)
+  : null;
+if (!webOAuthClient?.client_id) {
+  throw new Error('google-services.json is missing the Web OAuth client (client_type: 3) needed for Android Google Sign-In.');
+}
+fs.copyFileSync(rootGoogleServicesPath, androidGoogleServicesPath);
+
+if (fs.existsSync(rootGradlePath)) {
+  let rootGradle = fs.readFileSync(rootGradlePath, 'utf8');
+  if (!rootGradle.includes('com.google.gms:google-services')) {
+    rootGradle = rootGradle.replace(
+      /(dependencies\s*\{)/,
+      "$1\n        classpath 'com.google.gms:google-services:4.4.2'",
+    );
+    fs.writeFileSync(rootGradlePath, rootGradle);
+  }
+}
+
 for (const [key, expected] of [
   ['minSdkVersion', MIN_SDK],
   ['compileSdkVersion', COMPILE_SDK],
@@ -94,4 +127,6 @@ for (const [key, expected] of [
     throw new Error(`${key} was not set to ${expected} in android/variables.gradle.`);
   }
 }
-console.log(`Android prepared: ${APP_VERSION} (code ${VERSION_CODE}), minSdk ${MIN_SDK}, compileSdk ${COMPILE_SDK}, targetSdk ${TARGET_SDK}.`);
+console.log(
+  `Android prepared: ${APP_VERSION} (code ${VERSION_CODE}), minSdk ${MIN_SDK}, compileSdk ${COMPILE_SDK}, targetSdk ${TARGET_SDK}, google-services.json synced for com.pardaisparty.app (project ${googleServices?.project_info?.project_id || 'unknown'}).`,
+);
