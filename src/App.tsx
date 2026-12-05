@@ -20,6 +20,15 @@ import { useTheme } from './lib/ThemeContext';
 import { useScreenWakeLock } from './lib/wakeLock';
 import { api, resolveMediaUrl } from './lib/apiClient';
 import { realtimeClient } from './lib/realtimeClient';
+import { unlockAgoraAudioPlayback } from './lib/agoraClient';
+import {
+  getSettingsInstructions,
+  hasCompletedMediaOnboarding,
+  isPolicyBlockingFeature,
+  markMediaOnboardingDone,
+  queryMediaPermission,
+  requestInitialAppMediaPermissions,
+} from './lib/mediaPermissions';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import {
@@ -1256,6 +1265,93 @@ function App() {
   const [pushPromptDismissed, setPushPromptDismissed] = useState(() => {
     try { return localStorage.getItem('ppPushBannerDismissed') === '1'; } catch { return false; }
   });
+  const [mediaOnboardingOpen, setMediaOnboardingOpen] = useState(false);
+  const [mediaOnboardingBusy, setMediaOnboardingBusy] = useState(false);
+  const [mediaOnboardingError, setMediaOnboardingError] = useState('');
+  const [mediaOnboardingDenied, setMediaOnboardingDenied] = useState(false);
+  const [mediaOnboardingIframeBlocked, setMediaOnboardingIframeBlocked] = useState(false);
+
+  // Ask ONCE after login / app entry for Microphone & Camera access so voice & video work immediately everywhere
+  useEffect(() => {
+    if (entryStage !== 'app' || liveExperience) return;
+    if (hasCompletedMediaOnboarding()) return;
+    if (isPolicyBlockingFeature('microphone')) {
+      markMediaOnboardingDone();
+      return;
+    }
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      void queryMediaPermission('microphone').then((status) => {
+        if (!alive) return;
+        if (status === 'granted') {
+          markMediaOnboardingDone();
+          return;
+        }
+        if (status !== 'unsupported') {
+          setMediaOnboardingOpen(true);
+        }
+      });
+    }, 650);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [entryStage, liveExperience]);
+
+  const [navVisible, setNavVisible] = useState(true);
+  const navVisibleRef = useRef(true);
+  navVisibleRef.current = navVisible;
+  const navHideTimerRef = useRef<number | null>(null);
+  const navTapStartRef = useRef<{ x: number; y: number; t: number; target: EventTarget | null } | null>(null);
+
+  const clearNavHideTimer = useCallback(() => {
+    if (navHideTimerRef.current !== null) {
+      window.clearTimeout(navHideTimerRef.current);
+      navHideTimerRef.current = null;
+    }
+  }, []);
+
+  const hideNavNow = useCallback(() => {
+    clearNavHideTimer();
+    setNavVisible(false);
+  }, [clearNavHideTimer]);
+
+  const scheduleNavAutoHide = useCallback((ms = 3400) => {
+    clearNavHideTimer();
+    navHideTimerRef.current = window.setTimeout(() => {
+      navHideTimerRef.current = null;
+      setNavVisible(false);
+    }, ms);
+  }, [clearNavHideTimer]);
+
+  const showNavTemporarily = useCallback((ms = 3800) => {
+    setNavVisible(true);
+    scheduleNavAutoHide(ms);
+  }, [scheduleNavAutoHide]);
+
+  const closeAllOverlaysForTabSwitch = useCallback(() => {
+    setDeleteAccountOpen(false);
+    setPkBoostersOpen(false);
+    setSuperAdminOpen(false);
+    setShareEarnOpen(false);
+    setCheckinModalOpen(false);
+    setAgenciesModalOpen(false);
+    setSettingsOpen(false);
+    setEditProfileOpen(false);
+    setShowCreateParty(false);
+    setGoLiveOpen(false);
+    setShowLeaderboard(false);
+    setGlobalRankingOpen(false);
+    setSearchOpen(false);
+    setNotificationOpen(false);
+    setSelectedPublicUser(null);
+    setShareProfileOpen(false);
+    setLevelBadgesOpen(false);
+    setVipGalleryOpen(false);
+    setAchievementVaultOpen(false);
+    setAgencyCenterOpen(false);
+    setCoupleOpen(false);
+  }, []);
 
   const selectAppTab = useCallback((nextTab: Tab) => {
     setActive((prev) => {
@@ -1268,7 +1364,18 @@ function App() {
       }
       return nextTab;
     });
-  }, []);
+    // Auto-hide the navigation bar shortly after opening a screen so the full screen is usable
+    scheduleNavAutoHide(260);
+  }, [scheduleNavAutoHide]);
+
+  const handleBottomNavTabPress = useCallback((nextTab: Tab) => {
+    closeAllOverlaysForTabSwitch();
+    selectAppTab(nextTab);
+  }, [closeAllOverlaysForTabSwitch, selectAppTab]);
+
+  useEffect(() => {
+    return () => clearNavHideTimer();
+  }, [clearNavHideTimer]);
 
   const navBackRef = useRef({
     entryStage,
@@ -1397,6 +1504,122 @@ function App() {
         agenciesModalOpen ||
         shareEarnOpen ||
         coupleOpen));
+
+  const hasModalOrSubUiOpen =
+    chatThreadOpen ||
+    deleteAccountOpen ||
+    pkBoostersOpen ||
+    superAdminOpen ||
+    settingsOpen ||
+    editProfileOpen ||
+    showCreateParty ||
+    goLiveOpen ||
+    showLeaderboard ||
+    globalRankingOpen ||
+    searchOpen ||
+    notificationOpen ||
+    Boolean(selectedPublicUser) ||
+    shareProfileOpen ||
+    levelBadgesOpen ||
+    vipGalleryOpen ||
+    achievementVaultOpen ||
+    agencyCenterOpen ||
+    checkinModalOpen ||
+    agenciesModalOpen ||
+    shareEarnOpen ||
+    coupleOpen;
+
+  // Brief peek on initial app entry, then auto-hide for full-screen immersion
+  useEffect(() => {
+    if (entryStage !== 'app' || liveExperience) {
+      hideNavNow();
+      return;
+    }
+    showNavTemporarily(2600);
+  }, [entryStage, liveExperience, hideNavNow, showNavTemporarily]);
+
+  // Immediately hide navigation bar whenever any modal, settings, or chat thread opens
+  useEffect(() => {
+    if (entryStage === 'app' && !liveExperience && hasModalOrSubUiOpen) {
+      hideNavNow();
+    }
+  }, [entryStage, liveExperience, hasModalOrSubUiOpen, hideNavNow]);
+
+  const handleAppShellPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (entryStage !== 'app' || liveExperience) return;
+    navTapStartRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      t: Date.now(),
+      target: e.target,
+    };
+  }, [entryStage, liveExperience]);
+
+  const handleAppShellPointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (entryStage !== 'app' || liveExperience) return;
+    const start = navTapStartRef.current;
+    navTapStartRef.current = null;
+    if (!start) return;
+
+    const el = start.target instanceof Element ? start.target : null;
+    if (el?.closest('.bottom-nav')) {
+      scheduleNavAutoHide(3600);
+      return;
+    }
+    if (el?.closest('.pp-nav-reveal-zone')) {
+      return;
+    }
+
+    const dx = e.clientX - start.x;
+    const dy = e.clientY - start.y;
+    const dist = Math.hypot(dx, dy);
+    const elapsed = Date.now() - start.t;
+
+    // Gentle upward swipe from bottom edge reveals navigation bar from any screen
+    if (!navVisibleRef.current && start.y >= window.innerHeight - 44 && dy < -18 && Math.abs(dy) > Math.abs(dx)) {
+      showNavTemporarily(3800);
+      return;
+    }
+
+    // Drag/scroll hides navigation bar if currently visible
+    if (dist >= 12) {
+      if (navVisibleRef.current) hideNavNow();
+      return;
+    }
+
+    // Light tap detection (< 12px movement, < 420ms)
+    if (elapsed < 420) {
+      const interactiveTarget = el?.closest(
+        'button, a, input, textarea, select, label, [role="button"], [contenteditable="true"], video, audio, .chat-composer, .pp-voice-rec-bar, .tt-action-rail, .tt-upload-btn'
+      );
+      if (!interactiveTarget) {
+        if (navVisibleRef.current) {
+          hideNavNow();
+        } else {
+          showNavTemporarily(3800);
+        }
+      } else if (navVisibleRef.current) {
+        // User tapped a real screen control to work on the UI — hide nav bar out of the way
+        hideNavNow();
+      }
+    }
+  }, [entryStage, liveExperience, hideNavNow, scheduleNavAutoHide, showNavTemporarily]);
+
+  const handleAppShellFocusCapture = useCallback((e: React.FocusEvent<HTMLDivElement>) => {
+    if (entryStage !== 'app' || liveExperience) return;
+    const target = e.target as Element | null;
+    if (!target || target.closest('.bottom-nav') || target.closest('.pp-nav-reveal-zone')) return;
+    if (target.matches('input, textarea, select, [contenteditable="true"]')) {
+      if (navVisibleRef.current) hideNavNow();
+    }
+  }, [entryStage, liveExperience, hideNavNow]);
+
+  const handleAppShellScrollCapture = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    if (entryStage !== 'app' || liveExperience) return;
+    const target = e.target as Element | null;
+    if (target?.closest('.bottom-nav')) return;
+    if (navVisibleRef.current) hideNavNow();
+  }, [entryStage, liveExperience, hideNavNow]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -2357,6 +2580,30 @@ function App() {
       noticeTimerRef.current = null;
     }, 2600);
   }, []);
+
+  const handleGrantInitialMediaAccess = useCallback(async () => {
+    setMediaOnboardingBusy(true);
+    setMediaOnboardingError('');
+    unlockAgoraAudioPlayback();
+    const res = await requestInitialAppMediaPermissions();
+    setMediaOnboardingBusy(false);
+    if (res.micGranted) {
+      setMediaOnboardingOpen(false);
+      setMediaOnboardingDenied(false);
+      setMediaOnboardingIframeBlocked(false);
+      notify(
+        res.camGranted
+          ? 'Microphone & Camera access granted — ready for Rooms, Live & Calls.'
+          : 'Microphone access granted — ready for Rooms, Live & Calls.',
+      );
+      return;
+    }
+    setMediaOnboardingIframeBlocked(Boolean(res.iframeBlocked));
+    setMediaOnboardingDenied(Boolean(res.denied && !res.iframeBlocked));
+    setMediaOnboardingError(
+      res.errorMessage || 'Please allow Microphone & Camera access in your browser/device settings.',
+    );
+  }, [notify]);
 
   const handleStartVoiceCall = useCallback(
     async (person: ChatPerson) => {
@@ -4009,8 +4256,13 @@ function App() {
         (lightTheme ? ' theme-light' : '') +
         (active === 'Reels' ? ' reels-mode' : '') +
         (liveExperience ? ' live-active' : '') +
-        (active === 'Chat' && chatThreadOpen ? ' chat-thread-active' : '')
+        (active === 'Chat' && chatThreadOpen ? ' chat-thread-active' : '') +
+        (entryStage === 'app' && !liveExperience ? (navVisible ? ' nav-is-visible' : ' nav-is-hidden') : '')
       }
+      onPointerDownCapture={handleAppShellPointerDown}
+      onPointerUpCapture={handleAppShellPointerUp}
+      onFocusCapture={handleAppShellFocusCapture}
+      onScrollCapture={handleAppShellScrollCapture}
     >
       <div className="ambient ambient-one" />
       <div className="ambient ambient-two" />
@@ -4872,23 +5124,47 @@ function App() {
         <>
       {active !== 'Home' && active !== 'Reels' && renderHeader()}
       <main className="main-content">{renderActiveScreen()}</main>
-      {!liveExperience && <nav className="bottom-nav">
-        {tabs.map(({ label, icon: Icon }) => (
-          <button
-            key={label}
-            className={active === label ? 'nav-item selected' : 'nav-item'}
-            onClick={() => selectAppTab(label)}
-          >
-            <span className="pp-nav-icon-wrap">
-              <Icon />
-              {label === 'Chat' && chatUnreadCount > 0 && (
-                <em className="pp-nav-unread-badge">{chatUnreadCount > 99 ? '99+' : chatUnreadCount}</em>
-              )}
-            </span>
-            <span>{label}</span>
-          </button>
-        ))}
-      </nav>}
+      {!liveExperience && (
+        <nav
+          className={'bottom-nav' + (navVisible ? ' is-visible' : ' is-hidden')}
+          aria-hidden={!navVisible}
+        >
+          {tabs.map(({ label, icon: Icon }) => (
+            <button
+              key={label}
+              type="button"
+              tabIndex={navVisible ? 0 : -1}
+              className={active === label ? 'nav-item selected' : 'nav-item'}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleBottomNavTabPress(label);
+              }}
+            >
+              <span className="pp-nav-icon-wrap">
+                <Icon />
+                {label === 'Chat' && chatUnreadCount > 0 && (
+                  <em className="pp-nav-unread-badge">{chatUnreadCount > 99 ? '99+' : chatUnreadCount}</em>
+                )}
+              </span>
+              <span>{label}</span>
+            </button>
+          ))}
+        </nav>
+      )}
+      {!liveExperience && !navVisible && (
+        <button
+          type="button"
+          className="pp-nav-reveal-zone"
+          aria-label="Show navigation bar"
+          title="Tap to show navigation"
+          onClick={(e) => {
+            e.stopPropagation();
+            showNavTemporarily(3800);
+          }}
+        >
+          <span className="pp-nav-reveal-pill" />
+        </button>
+      )}
       {goLiveOpen && <div className="party-modal-backdrop" onClick={()=>setGoLiveOpen(false)}><section className="party-modal solo-live-modal" onClick={e=>e.stopPropagation()}><div className="party-modal-head"><div><span className="eyebrow">PARDAIS PARTY BROADCAST</span><h2><Video/> Start Solo Live</h2></div><button onClick={()=>setGoLiveOpen(false)}><X/></button></div><div className="solo-live-preview"><div className="solo-live-rings"><Video/></div><b>Your camera & microphone preview</b><small>Your profile name will appear automatically</small></div><div className="party-form-section"><label>What is your live about?</label><input autoFocus className="party-room-name-input" value={soloLiveTitle} onChange={e=>setSoloLiveTitle(e.target.value)} maxLength={55} placeholder="e.g. Music, Friendly Chat, Q&A..."/><small className="party-input-hint">{soloLiveTitle.length}/55 characters</small></div><div className="party-create-summary"><span>SOLO LIVE</span><span>Profile name automatic</span><span>Public broadcast</span></div><button className="party-submit-create" onClick={()=>{if(!soloLiveTitle.trim()){notify('Please enter a title for your live broadcast');return;}setGoLiveOpen(false);setLiveExperience('solo');}}><Radio/> Start Solo Live</button><p className="leader-demo-note">When you start, other users can find and watch your live in real time.</p></section></div>}
       {showCreateParty && <div className="party-modal-backdrop" onClick={()=>setShowCreateParty(false)}><section className="party-modal create-party-modal" onClick={e=>e.stopPropagation()}><div className="party-modal-head"><div><span className="eyebrow">START YOUR LOUNGE</span><h2><Radio/> Create Party</h2></div><button onClick={()=>setShowCreateParty(false)}><X/></button></div><div className="party-form-section"><label>1. Choose privacy & region</label><div className="privacy-choice"><button type="button" className={partyPrivacy==='Public'?'chosen':''} onClick={()=>setPartyPrivacy('Public')}><Users/><b>Public Party</b><small>Anyone can find and join</small></button><button type="button" className={partyPrivacy==='Private'?'chosen':''} onClick={()=>setPartyPrivacy('Private')}><Lock/><b>Private Party</b><small>Invite-only room</small></button></div><div className="privacy-choice" style={{marginTop:8}}><button type="button" className={partyRegion==='Pakistan'?'chosen':''} onClick={()=>setPartyRegion('Pakistan')}><b>🇵🇰 Pakistan</b><small>Pakistan party lounge</small></button><button type="button" className={partyRegion==='Global'?'chosen':''} onClick={()=>setPartyRegion('Global')}><b>🌐 Global</b><small>Worldwide discovery</small></button></div></div><div className="party-form-section"><label>2. Select room size</label><div className="room-style-grid">{['4 Seats','8 Seats','12 Seats','16 Seats'].map((s,i)=><button type="button" key={s} className={partyRoomStyle===s?'chosen':''} onClick={()=>setPartyRoomStyle(s)}><span>{['◫','▦','▩','▦'][i]}</span><b>{s} + Host</b><small>{['Compact lounge','Popular lounge','Large lounge','Mega lounge'][i]}</small></button>)}</div></div><div className="party-form-section"><label>3. Choose room cover</label><label className="party-cover-picker">{partyCover?<img src={partyCover} alt="Selected cover"/>:<span className="cover-placeholder"><Camera/><b>Select cover from gallery</b><small>Shows as animated cover on your room card</small></span>}<input type="file" accept="image/*" onChange={async e=>{const f=e.target.files?.[0];if(f){try{const compressed=await compressRoomCover(f);setPartyCover(compressed);}catch(err){notify(err instanceof Error?err.message:'Could not load cover photo');}}}}/></label></div><div className="party-form-section"><label htmlFor="party-room-name-root">4. Room name</label><input autoFocus id="party-room-name-root" className="party-room-name-input" maxLength={80} value={partyRoomName} onChange={e=>setPartyRoomName(e.target.value)} placeholder="Enter your party name..."/><small className="party-input-hint">{partyRoomName.length}/80 characters</small></div><div className="party-form-section"><label htmlFor="party-room-description-root">5. Room description</label><textarea id="party-room-description-root" className="party-room-description-input" rows={4} maxLength={500} value={partyRoomDescription} onChange={e=>setPartyRoomDescription(e.target.value)} placeholder="Describe your party, music, topic and what members can expect…"/><small className="party-input-hint">{partyRoomDescription.length}/500 characters</small></div><div className="party-create-summary"><span>{partyPrivacy} · {partyRegion}</span><span>{partyRoomStyle}</span><span>{partyCover?'Cover ready':'Host cover'}</span></div><button className="party-submit-create" disabled={partyRoomName.trim().length<3} onClick={async()=>{if(partyRoomName.trim().length<3){notify('Room name must be at least 3 characters');return;}try{const firebaseToken=await auth.currentUser?.getIdToken();if(!firebaseToken)throw new Error('Please sign in first');const r=await api.post('/api/party/room/create',{firebaseToken,title:partyRoomName.trim(),description:partyRoomDescription.trim(),privacy:partyPrivacy,region:partyRegion,coverUrl:partyCover,seats:Number(partyRoomStyle.split(' ')[0])||8});api.get('/api/party/rooms').then(res=>{const items=Array.isArray(res.data?.rooms)?res.data.rooms:[];setPartyRooms(items.filter((room:any)=>room.privacy!=='Private'));}).catch(()=>undefined);setActivePartyId(r.data.roomId);setActivePartyTitle(r.data.title);setActivePartyLayout(r.data.seats);setActivePartyIsHost(true);setActivePartyCover(String(r.data.coverUrl || partyCover || ''));setActivePartyHost({uid:auth.currentUser?.uid || '',name:profileName || auth.currentUser?.displayName || 'Host',photoURL:profilePhoto || auth.currentUser?.photoURL || '',level:myLevel,vipLabel:myVipLabel === 'Member' ? '' : myVipLabel});setShowCreateParty(false);setLiveExperience('party');}catch(e){notify(e instanceof Error?e.message:'Could not create party room');}}}><Plus/> Create Room</button></section></div>}
       {levelBadgesOpen && renderLevelBadgeGallery()}
@@ -4969,6 +5245,90 @@ function App() {
         onUpdateCall={setActiveVoiceCall}
         notify={notify}
       />
+      {entryStage === 'app' && !liveExperience && mediaOnboardingOpen && (
+        <div
+          className="pp-media-access-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Allow Microphone and Camera"
+        >
+          <div className="pp-media-access-card">
+            <div className="pp-media-access-icons">
+              <span><Mic2 size={24} /></span>
+              <span><Camera size={24} /></span>
+            </div>
+            <h3>{mediaOnboardingIframeBlocked ? 'Open Directly for Live Mic' : 'Allow Microphone & Camera'}</h3>
+            <p>
+              {mediaOnboardingIframeBlocked
+                ? 'Your device permission is ready, but this embedded preview frame restricts browser microphone access. Launch Pardais Party directly in Chrome/Safari to activate live voice & camera.'
+                : 'Allow once so your microphone and camera connect automatically in Party Rooms, Solo/PK Live, and Voice Calls without asking again.'}
+            </p>
+            {mediaOnboardingDenied && !mediaOnboardingIframeBlocked && (
+              <ol className="pp-media-access-steps">
+                {getSettingsInstructions('microphone').steps.map((step, idx) => (
+                  <li key={idx}>{step}</li>
+                ))}
+              </ol>
+            )}
+            {mediaOnboardingError && (
+              <p className="pp-media-access-err">{mediaOnboardingError}</p>
+            )}
+            <div className="pp-media-access-actions">
+              {mediaOnboardingIframeBlocked && typeof window !== 'undefined' ? (
+                <a
+                  href={window.location.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="pp-media-access-primary"
+                  onClick={() => {
+                    markMediaOnboardingDone();
+                    setMediaOnboardingOpen(false);
+                  }}
+                >
+                  <ExternalLink size={16} />
+                  <span>Open Full App in Browser</span>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  className="pp-media-access-primary"
+                  disabled={mediaOnboardingBusy}
+                  onClick={() => void handleGrantInitialMediaAccess()}
+                >
+                  <Mic2 size={16} />
+                  <span>
+                    {mediaOnboardingBusy
+                      ? 'Requesting Access…'
+                      : mediaOnboardingDenied
+                        ? 'Retry Access'
+                        : 'Allow Mic & Camera'}
+                  </span>
+                </button>
+              )}
+              {mediaOnboardingIframeBlocked && (
+                <button
+                  type="button"
+                  className="pp-media-access-skip"
+                  disabled={mediaOnboardingBusy}
+                  onClick={() => void handleGrantInitialMediaAccess()}
+                >
+                  {mediaOnboardingBusy ? 'Checking…' : 'Retry Inside Preview'}
+                </button>
+              )}
+              <button
+                type="button"
+                className="pp-media-access-skip"
+                onClick={() => {
+                  markMediaOnboardingDone();
+                  setMediaOnboardingOpen(false);
+                }}
+              >
+                {mediaOnboardingIframeBlocked ? 'Continue Inside Preview' : 'Not Now'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {entryStage === 'app' && !isSuperAdmin && sessionRestrictions && (sessionRestrictions.banned || sessionRestrictions.suspended || sessionRestrictions.deviceBlocked || sessionRestrictions.maintenanceMode) && (
         <div className="pp-restricted-gate" role="alertdialog" aria-modal="true">
           <div className="pp-restricted-card">

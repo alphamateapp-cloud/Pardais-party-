@@ -2959,7 +2959,7 @@ button{font-family:inherit}
 .pp-chat-modal-backdrop {
   position: fixed;
   inset: 0;
-  bottom: var(--pp-nav-h, 52px);
+  bottom: var(--pp-nav-h, 0px);
   margin: 0 auto;
   max-width: 460px;
   z-index: 1050;

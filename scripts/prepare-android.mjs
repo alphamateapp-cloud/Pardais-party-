@@ -23,12 +23,62 @@ for (const permission of [
   'android.permission.RECORD_AUDIO',
   'android.permission.MODIFY_AUDIO_SETTINGS',
   'android.permission.BLUETOOTH_CONNECT',
+  'android.permission.BLUETOOTH',
 ]) {
   if (!manifest.includes(`android:name="${permission}"`)) {
     manifest = manifest.replace(/<manifest\b[^>]*>/, match => `${match}\n    <uses-permission android:name="${permission}" />`);
   }
 }
+for (const feature of [
+  'android.hardware.microphone',
+  'android.hardware.camera',
+]) {
+  if (!manifest.includes(`android:name="${feature}"`)) {
+    manifest = manifest.replace(/<manifest\b[^>]*>/, match => `${match}\n    <uses-feature android:name="${feature}" android:required="false" />`);
+  }
+}
 fs.writeFileSync(manifestPath, manifest);
+
+// Ensure Android MainActivity proactively requests runtime RECORD_AUDIO / CAMERA permissions
+// so Capacitor WebView getUserMedia / Agora microphone never fails silently on Android 12–16 devices.
+const mainActivityPath = path.resolve('android/app/src/main/java/com/pardaisparty/app/MainActivity.java');
+if (fs.existsSync(mainActivityPath)) {
+  const mainActivitySource = `package com.pardaisparty.app;
+
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.os.Bundle;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+import com.getcapacitor.BridgeActivity;
+import java.util.ArrayList;
+import java.util.List;
+
+public class MainActivity extends BridgeActivity {
+    private static final int MEDIA_PERMISSION_REQ_CODE = 1042;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        ensureRuntimeMediaPermissions();
+    }
+
+    private void ensureRuntimeMediaPermissions() {
+        List<String> needed = new ArrayList<>();
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.RECORD_AUDIO);
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.CAMERA);
+        }
+        if (!needed.isEmpty()) {
+            ActivityCompat.requestPermissions(this, needed.toArray(new String[0]), MEDIA_PERMISSION_REQ_CODE);
+        }
+    }
+}
+`;
+  fs.writeFileSync(mainActivityPath, mainActivitySource);
+}
 
 const gradlePath = fs.existsSync(groovyPath) ? groovyPath : ktsPath;
 if (!fs.existsSync(gradlePath)) {

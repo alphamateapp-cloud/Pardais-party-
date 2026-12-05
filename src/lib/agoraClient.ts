@@ -1,14 +1,98 @@
 import AgoraRTC, {
   type IAgoraRTCClient,
+  type ILocalAudioTrack,
   type IMicrophoneAudioTrack,
+  type IRemoteAudioTrack,
   type IBufferSourceAudioTrack,
   type DeviceInfo,
 } from 'agora-rtc-sdk-ng';
 
 let configured = false;
 let autoplayUnlockAttached = false;
+let autoplayBlocked = false;
+const activeRemoteAudioTracks = new Set<IRemoteAudioTrack>();
+const autoplayListeners = new Set<(blocked: boolean) => void>();
 
-function attachIosAudioAutoplayUnlock() {
+function setAutoplayBlocked(next: boolean) {
+  if (autoplayBlocked === next) return;
+  autoplayBlocked = next;
+  autoplayListeners.forEach((fn) => {
+    try {
+      fn(next);
+    } catch {
+      // Ignore listener errors
+    }
+  });
+}
+
+export function isAgoraAutoplayBlocked(): boolean {
+  return autoplayBlocked;
+}
+
+export function onAgoraAutoplayStateChange(listener: (blocked: boolean) => void): () => void {
+  autoplayListeners.add(listener);
+  listener(autoplayBlocked);
+  return () => {
+    autoplayListeners.delete(listener);
+  };
+}
+
+export function registerRemoteAudioTrack(track: IRemoteAudioTrack | null | undefined): void {
+  if (!track) return;
+  activeRemoteAudioTracks.add(track);
+  attachMobileAudioUnlockListeners();
+}
+
+export function unregisterRemoteAudioTrack(track: IRemoteAudioTrack | null | undefined): void {
+  if (!track) return;
+  activeRemoteAudioTracks.delete(track);
+  if (activeRemoteAudioTracks.size === 0) {
+    setAutoplayBlocked(false);
+  }
+}
+
+/**
+ * Unlocks Web Audio / Agora audio playback on iOS Safari, Android Chrome, Desktop Chrome, and Capacitor WebView.
+ * Safe to invoke inside any user tap/pointer gesture or Agora onAutoplayFailed callback.
+ */
+export function unlockAgoraAudioPlayback(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const rtcAny = AgoraRTC as any;
+    if (typeof rtcAny.resumeAudioContext === 'function') {
+      void rtcAny.resumeAudioContext();
+    }
+  } catch {
+    // Ignore resume errors
+  }
+
+  // Re-trigger play() on every registered remote audio track (Agora v4 isPlaying can report true while AudioContext is suspended!)
+  activeRemoteAudioTracks.forEach((track) => {
+    try {
+      track.play();
+    } catch {
+      // Ignore individual playback errors
+    }
+  });
+
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (AudioCtx) {
+      const ctx = new AudioCtx();
+      if (ctx.state === 'suspended') {
+        void ctx.resume().then(() => ctx.close().catch(() => undefined)).catch(() => undefined);
+      } else {
+        void ctx.close().catch(() => undefined);
+      }
+    }
+  } catch {
+    // Ignore AudioContext unlock errors
+  }
+
+  setAutoplayBlocked(false);
+}
+
+function attachMobileAudioUnlockListeners() {
   if (autoplayUnlockAttached || typeof window === 'undefined') return;
   autoplayUnlockAttached = true;
 
@@ -17,23 +101,7 @@ function attachIosAudioAutoplayUnlock() {
     window.removeEventListener('pointerdown', resumeAudio, true);
     window.removeEventListener('touchstart', resumeAudio, true);
     window.removeEventListener('click', resumeAudio, true);
-    try {
-      const rtcAny = AgoraRTC as any;
-      if (typeof rtcAny.resumeAudioContext === 'function') {
-        void rtcAny.resumeAudioContext();
-      }
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      if (AudioCtx) {
-        const ctx = new AudioCtx();
-        if (ctx.state === 'suspended') {
-          void ctx.resume().then(() => ctx.close().catch(() => undefined)).catch(() => undefined);
-        } else {
-          void ctx.close().catch(() => undefined);
-        }
-      }
-    } catch {
-      // Ignore AudioContext unlock errors
-    }
+    unlockAgoraAudioPlayback();
   };
 
   window.addEventListener('pointerdown', resumeAudio, { capture: true, passive: true });
@@ -48,7 +116,8 @@ export function getConfiguredAgoraRTC() {
       AgoraRTC.disableLogUpload();
       AgoraRTC.setLogLevel(4);
       AgoraRTC.onAutoplayFailed = () => {
-        attachIosAudioAutoplayUnlock();
+        setAutoplayBlocked(true);
+        attachMobileAudioUnlockListeners();
       };
     } catch {
       // Ignore if SDK runtime does not expose log or autoplay controls
@@ -62,12 +131,32 @@ export function createLiveAgoraClient(): IAgoraRTCClient {
   return sdk.createClient({ mode: 'live', codec: 'vp8' });
 }
 
+export function isMicPermissionDeniedError(err: unknown): boolean {
+  const e = err as any;
+  const code = String(e?.code || '').toUpperCase();
+  const name = String(e?.name || '');
+  const msg = String(e?.message || '').toLowerCase();
+  return (
+    code === 'PERMISSION_DENIED' ||
+    name === 'NotAllowedError' ||
+    name === 'PermissionDeniedError' ||
+    name === 'SecurityError' ||
+    msg.includes('permission denied') ||
+    msg.includes('not allowed') ||
+    msg.includes('permissions policy') ||
+    msg.includes('feature policy')
+  );
+}
+
 /**
- * Creates a production microphone track with hardware/software echo cancellation,
- * noise suppression, and auto gain control to prevent feedback/echo in voice rooms.
+ * Creates a real-device production microphone track with AEC/ANS/AGC and multi-step fallback
+ * for Android Chrome, Capacitor WebView, Samsung/Xiaomi HAL delays, and iOS Safari.
+ * Never opens & destroys a separate probe stream first (which locks Android AudioFlinger).
  */
-export async function createProductionMicTrack(deviceId?: string): Promise<IMicrophoneAudioTrack> {
+export async function createProductionMicTrack(deviceId?: string): Promise<ILocalAudioTrack> {
   const sdk = getConfiguredAgoraRTC();
+
+  // Attempt 1: Full production voice config with AEC/ANS/AGC
   try {
     return await sdk.createMicrophoneAudioTrack({
       AEC: true,
@@ -76,9 +165,39 @@ export async function createProductionMicTrack(deviceId?: string): Promise<IMicr
       encoderConfig: 'speech_standard',
       ...(deviceId ? { microphoneId: deviceId } : {}),
     });
-  } catch {
-    return await sdk.createMicrophoneAudioTrack(deviceId ? { microphoneId: deviceId } : undefined);
+  } catch (firstErr) {
+    if (isMicPermissionDeniedError(firstErr)) {
+      throw firstErr;
+    }
   }
+
+  // Brief hardware-release delay before bare retry (prevents Android NotReadableError / HAL busy)
+  await new Promise((resolve) => setTimeout(resolve, 220));
+
+  // Attempt 2: Bare Agora microphone track (no custom encoder/AEC constraints)
+  try {
+    return await sdk.createMicrophoneAudioTrack(deviceId ? { microphoneId: deviceId } : undefined);
+  } catch (secondErr) {
+    if (isMicPermissionDeniedError(secondErr)) {
+      throw secondErr;
+    }
+  }
+
+  // Attempt 3: Direct browser getUserMedia wrapped in Agora custom audio track (works on quirky mobile WebViews)
+  if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: deviceId
+        ? { deviceId: { ideal: deviceId }, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+        : true,
+      video: false,
+    });
+    const mediaStreamTrack = stream.getAudioTracks()[0];
+    if (mediaStreamTrack) {
+      return sdk.createCustomAudioTrack({ mediaStreamTrack });
+    }
+  }
+
+  throw new Error('Could not access device microphone.');
 }
 
 /**
@@ -144,11 +263,17 @@ export async function stopSharedRtcMusicTrack(
  * and automatically switches the active microphone track cleanly when devices change.
  */
 export function watchAudioDeviceRouteChanges(
-  getActiveMic: () => IMicrophoneAudioTrack | null,
+  getActiveMic: () => ILocalAudioTrack | IMicrophoneAudioTrack | null,
   onRouteChanged?: (label: string) => void,
 ): () => void {
   const sdk = getConfiguredAgoraRTC();
   let active = true;
+
+  const trySwitchDevice = async (mic: ILocalAudioTrack | IMicrophoneAudioTrack, deviceId: string) => {
+    if (typeof (mic as IMicrophoneAudioTrack).setDevice === 'function') {
+      await (mic as IMicrophoneAudioTrack).setDevice(deviceId);
+    }
+  };
 
   const prevHandler = sdk.onMicrophoneChanged;
   sdk.onMicrophoneChanged = async (changedDevice: DeviceInfo) => {
@@ -157,12 +282,12 @@ export function watchAudioDeviceRouteChanges(
     if (!mic) return;
     try {
       if (changedDevice.state === 'ACTIVE' && changedDevice.device?.deviceId) {
-        await mic.setDevice(changedDevice.device.deviceId);
+        await trySwitchDevice(mic, changedDevice.device.deviceId);
         onRouteChanged?.(changedDevice.device.label || 'Audio device switched');
       } else if (changedDevice.state === 'INACTIVE') {
         const mics = await sdk.getMicrophones();
         if (mics.length > 0 && mics[0].deviceId) {
-          await mic.setDevice(mics[0].deviceId);
+          await trySwitchDevice(mic, mics[0].deviceId);
           onRouteChanged?.(mics[0].label || 'Default microphone');
         }
       }
@@ -182,7 +307,7 @@ export function watchAudioDeviceRouteChanges(
         const currentId = mic.getTrackLabel?.() || '';
         const stillExists = mics.some((m) => m.label === currentId);
         if (!stillExists && mics[0]?.deviceId) {
-          return mic.setDevice(mics[0].deviceId);
+          return trySwitchDevice(mic, mics[0].deviceId);
         }
         return undefined;
       })

@@ -3,16 +3,20 @@ import AgoraRTC, {
   type IAgoraRTCClient,
   type IBufferSourceAudioTrack,
   type ICameraVideoTrack,
-  type IMicrophoneAudioTrack,
+  type ILocalAudioTrack,
   type IRemoteAudioTrack,
   type IRemoteVideoTrack,
 } from 'agora-rtc-sdk-ng';
 import {
   createLiveAgoraClient,
   createProductionMicTrack,
+  isMicPermissionDeniedError,
+  registerRemoteAudioTrack,
   safeLeaveAgoraClient,
   startSharedRtcMusicTrack,
   stopSharedRtcMusicTrack,
+  unlockAgoraAudioPlayback,
+  unregisterRemoteAudioTrack,
 } from './lib/agoraClient';
 import {
   Camera,
@@ -92,7 +96,7 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
   const leftVideoRef = useRef<HTMLDivElement>(null);
   const rightVideoRef = useRef<HTMLDivElement>(null);
   const clientRef = useRef<IAgoraRTCClient | null>(null);
-  const tracksRef = useRef<(IMicrophoneAudioTrack | ICameraVideoTrack)[]>([]);
+  const tracksRef = useRef<(ILocalAudioTrack | ICameraVideoTrack | null)[]>([]);
   const remoteVideoMapRef = useRef<Map<number, IRemoteVideoTrack>>(new Map());
   const remoteAudioMapRef = useRef<Map<number, IRemoteAudioTrack>>(new Map());
   const activeChannelRef = useRef('');
@@ -242,6 +246,8 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
     (client: IAgoraRTCClient) => {
       client.on('user-left', (remote) => {
         const rUid = Number(remote.uid);
+        const prevAudio = remoteAudioMapRef.current.get(rUid);
+        unregisterRemoteAudioTrack(prevAudio);
         remoteVideoMapRef.current.delete(rUid);
         remoteAudioMapRef.current.delete(rUid);
         setRemoteTick((t) => t + 1);
@@ -256,14 +262,8 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
           }
           if (mediaType === 'audio' && remote.audioTrack) {
             remoteAudioMapRef.current.set(rUid, remote.audioTrack);
-            try {
-              const rtcAny = AgoraRTC as any;
-              if (typeof rtcAny.resumeAudioContext === 'function') {
-                void rtcAny.resumeAudioContext();
-              }
-            } catch {
-              // ignore
-            }
+            registerRemoteAudioTrack(remote.audioTrack);
+            unlockAgoraAudioPlayback();
             const shouldMute = isOpponentMutedForSession(cohostSessionRef.current);
             remote.audioTrack.setVolume(shouldMute ? 0 : 100);
             remote.audioTrack.play();
@@ -280,6 +280,7 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
           setRemoteTick((t) => t + 1);
         }
         if (mediaType === 'audio') {
+          unregisterRemoteAudioTrack(remoteAudioMapRef.current.get(rUid));
           remoteAudioMapRef.current.delete(rUid);
         }
       });
@@ -305,6 +306,7 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
           }
           if (ru.audioTrack) {
             remoteAudioMapRef.current.set(rUid, ru.audioTrack);
+            registerRemoteAudioTrack(ru.audioTrack);
             const shouldMute = isOpponentMutedForSession(cohostSessionRef.current);
             ru.audioTrack.setVolume(shouldMute ? 0 : 100);
             try {
@@ -335,9 +337,10 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
         const oldClient = clientRef.current;
         remoteVideoMapRef.current.clear();
         remoteAudioMapRef.current.clear();
+        const activeTracks = tracksRef.current.filter(Boolean) as (ILocalAudioTrack | ICameraVideoTrack)[];
         if (oldClient) {
-          if (oldClient.connectionState === 'CONNECTED' && tracksRef.current.length > 0) {
-            await oldClient.unpublish(tracksRef.current).catch(() => undefined);
+          if (oldClient.connectionState === 'CONNECTED' && activeTracks.length > 0) {
+            await oldClient.unpublish(activeTracks).catch(() => undefined);
           }
           clientRef.current = null;
           await safeLeaveAgoraClient(oldClient);
@@ -349,7 +352,7 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
         await nextClient.join(rtc.appId, rtc.channel, rtc.token, rtc.uid);
 
         // Ensure microphone track is healthy & re-created if ended during teardown
-        const currentMic = tracksRef.current[0] as IMicrophoneAudioTrack | undefined;
+        const currentMic = tracksRef.current[0] as ILocalAudioTrack | null | undefined;
         const micReadyState = currentMic?.getMediaStreamTrack?.()?.readyState;
         if (!currentMic || micReadyState === 'ended') {
           try {
@@ -437,30 +440,55 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
           await safeLeaveAgoraClient(client);
           return;
         }
-        let tracks: (IMicrophoneAudioTrack | ICameraVideoTrack)[];
+        let micTrack: ILocalAudioTrack | null = null;
+        let camTrack: ICameraVideoTrack | null = null;
         try {
-          tracks = await AgoraRTC.createMicrophoneAndCameraTracks({
+          const [a, v] = await AgoraRTC.createMicrophoneAndCameraTracks({
             AEC: true,
             ANS: true,
             AGC: true,
             encoderConfig: 'speech_standard',
           });
+          micTrack = a;
+          camTrack = v;
         } catch {
-          tracks = await AgoraRTC.createMicrophoneAndCameraTracks();
+          // Acquire microphone & camera independently so a camera failure/permission block NEVER kills live voice!
+          try {
+            micTrack = await createProductionMicTrack();
+          } catch (micErr) {
+            micOnRef.current = false;
+            setMicOn(false);
+            notify(
+              isMicPermissionDeniedError(micErr)
+                ? 'Microphone permission is blocked. Tap the Mic button after allowing microphone access.'
+                : 'Could not start microphone right away — tap the Mic button to retry.',
+            );
+          }
+          try {
+            camTrack = await AgoraRTC.createCameraVideoTrack();
+          } catch {
+            cameraOnRef.current = false;
+            setCameraOn(false);
+          }
         }
+        const tracks: (ILocalAudioTrack | ICameraVideoTrack | null)[] = [micTrack, camTrack];
         if (cancelled) {
           tracks.forEach((t) => {
-            t.stop();
-            t.close();
+            try { t?.stop(); } catch { /* ignore */ }
+            try { t?.close(); } catch { /* ignore */ }
           });
           clientRef.current = null;
           await safeLeaveAgoraClient(client);
           return;
         }
         tracksRef.current = tracks;
-        if (soloVideoRef.current) tracks[1].play(soloVideoRef.current);
-        await client.publish(tracks);
+        if (camTrack && soloVideoRef.current) camTrack.play(soloVideoRef.current);
+        const publishable = tracks.filter(Boolean) as (ILocalAudioTrack | ICameraVideoTrack)[];
+        for (const tr of publishable) {
+          await client.publish(tr).catch(() => undefined);
+        }
         await subscribeExistingRemoteUsers(client);
+        unlockAgoraAudioPlayback();
         setBusy(false);
       } catch (e) {
         if (!cancelled) {
@@ -474,6 +502,7 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
     void start();
     return () => {
       cancelled = true;
+      remoteAudioMapRef.current.forEach((tr) => unregisterRemoteAudioTrack(tr));
       remoteVideoMapRef.current.clear();
       remoteAudioMapRef.current.clear();
       try { rtcMusicTrackRef.current?.stopProcessAudioBuffer(); } catch { /* ignore */ }
@@ -485,8 +514,8 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
         musicAudioRef.current.removeAttribute('src');
       }
       tracksRef.current.forEach((t) => {
-        t.stop();
-        t.close();
+        try { t?.stop(); } catch { /* ignore */ }
+        try { t?.close(); } catch { /* ignore */ }
       });
       tracksRef.current = [];
       const activeClient = clientRef.current;
@@ -877,17 +906,31 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
   };
 
   const toggleMic = async () => {
-    let t = tracksRef.current[0] as IMicrophoneAudioTrack | undefined;
+    unlockAgoraAudioPlayback();
+    let t = tracksRef.current[0] as ILocalAudioTrack | null | undefined;
     const next = !micOn;
-    micOnRef.current = next;
-    if (!t && next) {
+    const isEnded = t?.getMediaStreamTrack?.()?.readyState === 'ended';
+    if ((!t || isEnded) && next) {
+      if (t) {
+        try { t.stop(); } catch { /* ignore */ }
+        try { t.close(); } catch { /* ignore */ }
+        tracksRef.current[0] = null;
+      }
       try {
         t = await createProductionMicTrack();
         tracksRef.current[0] = t;
-      } catch {
-        // ignore mic recreate error
+      } catch (err) {
+        micOnRef.current = false;
+        setMicOn(false);
+        notify(
+          isMicPermissionDeniedError(err)
+            ? 'Microphone access is blocked. Please allow microphone permission in browser/device settings.'
+            : 'Could not activate microphone. Please tap Mic again.',
+        );
+        return;
       }
     }
+    micOnRef.current = next;
     if (t) {
       await t.setEnabled(next);
       if (next && clientRef.current?.connectionState === 'CONNECTED' && !clientRef.current.localTracks.includes(t)) {
@@ -934,7 +977,8 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
         return;
       }
       const next = (cameraIndex + 1) % list.length;
-      await tracksRef.current[1]?.setDevice(list[next].deviceId);
+      const camTrack = tracksRef.current[1] as ICameraVideoTrack | null | undefined;
+      await camTrack?.setDevice(list[next].deviceId);
       setCameraIndex(next);
     } catch (e) {
       notify(e instanceof Error ? e.message : 'Could not switch camera.');
@@ -1364,8 +1408,8 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
         musicAudioRef.current.removeAttribute('src');
       }
       tracksRef.current.forEach((t) => {
-        t.stop();
-        t.close();
+        try { t?.stop(); } catch { /* ignore */ }
+        try { t?.close(); } catch { /* ignore */ }
       });
       tracksRef.current = [];
       const activeClient = clientRef.current;

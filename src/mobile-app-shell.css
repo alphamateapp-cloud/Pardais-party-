@@ -28,11 +28,13 @@ body {
 }
 
 :root {
-  --pp-nav-h: calc(52px + env(safe-area-inset-bottom, 0px));
+  --pp-nav-bar-h: calc(52px + env(safe-area-inset-bottom, 0px));
+  --pp-nav-h: 0px;
 }
 
 .app-shell {
-  --pp-nav-h: calc(52px + env(safe-area-inset-bottom, 0px));
+  --pp-nav-bar-h: calc(52px + env(safe-area-inset-bottom, 0px));
+  --pp-nav-h: 0px;
   width: 100% !important;
   max-width: 460px !important;
   min-height: 100dvh !important;
@@ -46,6 +48,7 @@ body {
 .app-shell.in-app-shell {
   height: 100dvh !important;
   max-height: 100dvh !important;
+  padding-bottom: 0 !important;
   display: flex !important;
   flex-direction: column !important;
   overflow: hidden !important;
@@ -68,7 +71,7 @@ body {
   -webkit-overflow-scrolling: touch !important;
   overscroll-behavior-y: contain !important;
   touch-action: pan-y !important;
-  padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 18px !important;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 12px calc(22px + env(safe-area-inset-bottom, 0px)) !important;
   box-sizing: border-box !important;
 }
 
@@ -82,12 +85,12 @@ body {
   position: relative !important;
 }
 
-/* Chat Active Thread: full height from top straight down to bottom nav divider line */
+/* Chat Active Thread: full height from top straight down to bottom safe-area */
 .app-shell.chat-thread-active .main-content {
   display: flex !important;
   flex-direction: column !important;
   overflow: hidden !important;
-  padding: 0 10px 8px !important;
+  padding: 0 10px calc(14px + env(safe-area-inset-bottom, 0px)) !important;
 }
 
 .app-shell .chat-page.chat-thread {
@@ -136,25 +139,24 @@ body {
   -webkit-backdrop-filter: blur(18px);
 }
 
-/* Compact Flat-Top Mobile Bottom Navigation Bar — crisp horizontal divider line, zero card curvature, zero overlap */
+/* Immersive Auto-Hide Mobile Bottom Navigation Bar — crisp flat horizontal top line, slides away for full-screen usability */
 .app-shell .bottom-nav,
 .app-shell:not(.reels-mode) .bottom-nav {
-  position: relative !important;
-  flex: 0 0 auto !important;
-  left: auto !important;
-  right: auto !important;
-  bottom: auto !important;
-  margin: 0 !important;
-  transform: none !important;
+  position: fixed !important;
+  flex: none !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  margin: 0 auto !important;
   width: 100% !important;
   max-width: 460px !important;
-  height: var(--pp-nav-h) !important;
-  min-height: var(--pp-nav-h) !important;
+  height: var(--pp-nav-bar-h) !important;
+  min-height: var(--pp-nav-bar-h) !important;
   padding: 2px 4px calc(4px + env(safe-area-inset-bottom, 0px)) !important;
   border-radius: 0 !important;
   background: #0b0b14 !important;
   border-top: 1px solid rgba(255, 255, 255, 0.16) !important;
-  box-shadow: none !important;
+  box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.44) !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
   display: grid !important;
@@ -162,15 +164,250 @@ body {
   align-items: center !important;
   justify-items: stretch !important;
   gap: 2px !important;
-  z-index: 1000 !important;
+  z-index: 1060 !important;
   box-sizing: border-box !important;
   overflow: hidden !important;
+  transform: translateY(0) !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  pointer-events: auto !important;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, visibility 0.24s ease !important;
+  will-change: transform, opacity;
+}
+
+.app-shell .bottom-nav.is-hidden,
+.app-shell:not(.reels-mode) .bottom-nav.is-hidden {
+  transform: translateY(calc(100% + 14px)) !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+.app-shell .bottom-nav.is-visible,
+.app-shell:not(.reels-mode) .bottom-nav.is-visible {
+  transform: translateY(0) !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  pointer-events: auto !important;
 }
 
 .app-shell.theme-light .bottom-nav,
 .app-shell.theme-light:not(.reels-mode) .bottom-nav {
   background: #ffffff !important;
   border-top: 1px solid rgba(17, 19, 34, 0.14) !important;
+  box-shadow: 0 -6px 20px rgba(17, 19, 34, 0.1) !important;
+}
+
+/* Subtle bottom-edge tap handle so navigation can always be summoned even on dense screens */
+.pp-nav-reveal-zone {
+  position: fixed !important;
+  left: 50% !important;
+  bottom: env(safe-area-inset-bottom, 0px) !important;
+  transform: translateX(-50%) !important;
+  width: 84px !important;
+  height: 18px !important;
+  padding: 0 0 4px !important;
+  margin: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  display: flex !important;
+  align-items: flex-end !important;
+  justify-content: center !important;
+  z-index: 1055 !important;
+  cursor: pointer !important;
+  -webkit-tap-highlight-color: transparent !important;
+}
+
+.app-shell.chat-thread-active .pp-nav-reveal-zone {
+  height: 12px !important;
+  padding-bottom: 2px !important;
+}
+
+.pp-nav-reveal-pill {
+  display: block !important;
+  width: 42px !important;
+  height: 4px !important;
+  border-radius: 999px !important;
+  background: rgba(255, 255, 255, 0.34) !important;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.45) !important;
+  transition: width 0.18s ease, background 0.18s ease !important;
+}
+
+.app-shell.theme-light .pp-nav-reveal-pill {
+  background: rgba(17, 19, 34, 0.24) !important;
+  box-shadow: 0 1px 4px rgba(17, 19, 34, 0.12) !important;
+}
+
+.pp-nav-reveal-zone:active .pp-nav-reveal-pill,
+.pp-nav-reveal-zone:hover .pp-nav-reveal-pill {
+  width: 56px !important;
+  background: rgba(236, 72, 153, 0.8) !important;
+}
+
+/* One-Time Login/Entry Microphone & Camera Access Dialog */
+.pp-media-access-backdrop {
+  position: fixed;
+  inset: 0;
+  margin: 0 auto;
+  max-width: 460px;
+  z-index: 1200;
+  background: rgba(5, 4, 12, 0.78);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px 16px;
+  box-sizing: border-box;
+}
+
+.pp-media-access-card {
+  width: 100%;
+  max-width: 360px;
+  border-radius: 22px;
+  background: linear-gradient(165deg, #1b132e 0%, #100b1d 100%);
+  border: 1px solid rgba(236, 72, 153, 0.34);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+  padding: 22px 20px 18px;
+  text-align: center;
+  color: #f8f6ff;
+}
+
+.app-shell.theme-light .pp-media-access-card {
+  background: #ffffff;
+  color: #111322;
+  border-color: rgba(168, 85, 247, 0.25);
+}
+
+.pp-media-access-icons {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.pp-media-access-icons span {
+  width: 48px;
+  height: 48px;
+  border-radius: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, rgba(236, 72, 153, 0.22), rgba(139, 92, 246, 0.26));
+  border: 1px solid rgba(236, 72, 153, 0.38);
+  color: #f472b6;
+}
+
+.pp-media-access-card h3 {
+  margin: 0 0 8px;
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.pp-media-access-card p {
+  margin: 0 0 14px;
+  font-size: 13px;
+  line-height: 1.48;
+  color: rgba(248, 246, 255, 0.78);
+}
+
+.app-shell.theme-light .pp-media-access-card p {
+  color: #4b5563;
+}
+
+.pp-media-access-steps {
+  text-align: left;
+  margin: 0 0 12px;
+  padding: 10px 12px 10px 26px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 12px;
+  line-height: 1.45;
+  color: rgba(248, 246, 255, 0.88);
+}
+
+.app-shell.theme-light .pp-media-access-steps {
+  background: #f3f4f8;
+  color: #1f2937;
+}
+
+.pp-media-access-err {
+  margin: 0 0 12px !important;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid rgba(248, 113, 113, 0.38);
+  color: #fca5a5 !important;
+  font-size: 12px !important;
+  font-weight: 600;
+}
+
+.pp-media-access-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pp-media-access-primary {
+  width: 100%;
+  min-height: 46px;
+  border: 0;
+  border-radius: 14px;
+  background: linear-gradient(90deg, #ec4899, #8b5cf6);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.pp-media-access-primary:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+
+.pp-media-access-skip {
+  width: 100%;
+  min-height: 38px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 12px;
+  background: transparent;
+  color: rgba(248, 246, 255, 0.78);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.app-shell.theme-light .pp-media-access-skip {
+  border-color: rgba(17, 19, 34, 0.16);
+  color: #4b5563;
+}
+
+/* Instant one-tap audio unlock banner if a browser suspends remote voice autoplay */
+.pp-audio-unlock-pill {
+  position: absolute;
+  top: calc(64px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 45;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(236, 72, 153, 0.6);
+  background: linear-gradient(90deg, rgba(236, 72, 153, 0.94), rgba(124, 58, 237, 0.94));
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 800;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+  white-space: nowrap;
 }
 
 .app-shell .bottom-nav .nav-item,
@@ -275,7 +512,7 @@ body {
   display: flex !important;
   align-items: flex-end !important;
   justify-content: center !important;
-  padding: calc(10px + env(safe-area-inset-top, 0px)) 8px 8px !important;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 8px calc(10px + env(safe-area-inset-bottom, 0px)) !important;
 }
 
 .app-shell.live-active .profile-modal-backdrop,
@@ -2186,14 +2423,14 @@ html {
 @media (display-mode: standalone) {
   .app-shell .bottom-nav,
   .app-shell:not(.reels-mode) .bottom-nav {
-    height: var(--pp-nav-h) !important;
-    min-height: var(--pp-nav-h) !important;
+    height: var(--pp-nav-bar-h) !important;
+    min-height: var(--pp-nav-bar-h) !important;
     padding-bottom: calc(4px + env(safe-area-inset-bottom, 0px)) !important;
   }
 
   .app-shell .main-content {
     padding-top: calc(10px + env(safe-area-inset-top, 0px)) !important;
-    padding-bottom: 18px !important;
+    padding-bottom: calc(22px + env(safe-area-inset-bottom, 0px)) !important;
   }
 
   .app-shell .topbar + .main-content {
@@ -6861,10 +7098,10 @@ textarea.pp-sa-input {
 .pf-studio-backdrop.pr-upload-backdrop {
   z-index: 980 !important;
   top: 0 !important;
-  bottom: var(--pp-nav-h, calc(52px + env(safe-area-inset-bottom, 0px))) !important;
+  bottom: var(--pp-nav-h, 0px) !important;
   align-items: flex-end !important;
   justify-content: center !important;
-  padding: calc(10px + env(safe-area-inset-top, 0px)) 8px 8px !important;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 8px calc(10px + env(safe-area-inset-bottom, 0px)) !important;
   box-sizing: border-box !important;
 }
 

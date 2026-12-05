@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import AgoraRTC, { type IAgoraRTCClient, type IRemoteAudioTrack, type IRemoteVideoTrack } from 'agora-rtc-sdk-ng';
-import { createLiveAgoraClient, safeLeaveAgoraClient } from './lib/agoraClient';
+import {
+  createLiveAgoraClient,
+  registerRemoteAudioTrack,
+  safeLeaveAgoraClient,
+  unlockAgoraAudioPlayback,
+  unregisterRemoteAudioTrack,
+} from './lib/agoraClient';
 import { api, resolveMediaUrl } from './lib/apiClient';
 import { auth } from './firebase';
 import { useScreenWakeLock } from './lib/wakeLock';
@@ -238,14 +244,8 @@ export default function LiveViewerConnected({ live, onClose, onOpenWallet, notif
           }
           if (media === 'audio' && remote.audioTrack) {
             remoteAudioMapRef.current.set(rUid, remote.audioTrack);
-            try {
-              const rtcAny = AgoraRTC as any;
-              if (typeof rtcAny.resumeAudioContext === 'function') {
-                void rtcAny.resumeAudioContext();
-              }
-            } catch {
-              // ignore
-            }
+            registerRemoteAudioTrack(remote.audioTrack);
+            unlockAgoraAudioPlayback();
             const { muted, opponentAgoraUid } = getViewerOpponentMuteState(cohostSessionRef.current);
             const shouldSilence = Boolean(muted && opponentAgoraUid > 0 && rUid === opponentAgoraUid);
             remote.audioTrack.setVolume(shouldSilence ? 0 : 100);
@@ -263,11 +263,13 @@ export default function LiveViewerConnected({ live, onClose, onOpenWallet, notif
           setRemoteTick((t) => t + 1);
         }
         if (media === 'audio') {
+          unregisterRemoteAudioTrack(remoteAudioMapRef.current.get(rUid));
           remoteAudioMapRef.current.delete(rUid);
         }
       });
       client.on('user-left', (remote) => {
         const rUid = Number(remote.uid);
+        unregisterRemoteAudioTrack(remoteAudioMapRef.current.get(rUid));
         remoteVideoMapRef.current.delete(rUid);
         remoteAudioMapRef.current.delete(rUid);
         setRemoteTick((t) => t + 1);
@@ -294,6 +296,7 @@ export default function LiveViewerConnected({ live, onClose, onOpenWallet, notif
           }
           if (ru.audioTrack) {
             remoteAudioMapRef.current.set(rUid, ru.audioTrack);
+            registerRemoteAudioTrack(ru.audioTrack);
             const { muted, opponentAgoraUid } = getViewerOpponentMuteState(cohostSessionRef.current);
             const shouldSilence = Boolean(muted && opponentAgoraUid > 0 && rUid === opponentAgoraUid);
             ru.audioTrack.setVolume(shouldSilence ? 0 : 100);
@@ -922,6 +925,7 @@ export default function LiveViewerConnected({ live, onClose, onOpenWallet, notif
     <section
       className={`live-experience solo-experience solo-viewer-broadcast pp-live-active ${isCohost ? 'is-cohost-mode' : ''} ${commentFocused ? 'is-comment-typing' : ''}`}
       style={{ height: `${stableHeight}px`, minHeight: `${stableHeight}px`, maxHeight: `${stableHeight}px` }}
+      onPointerDownCapture={() => unlockAgoraAudioPlayback()}
       onDoubleClick={handleDoubleTap}
     >
       <audio ref={musicAudioRef} playsInline />

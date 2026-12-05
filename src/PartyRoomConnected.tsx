@@ -1,23 +1,30 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   type IAgoraRTCClient,
-  type IMicrophoneAudioTrack,
+  type ILocalAudioTrack,
   type IRemoteAudioTrack,
   type IBufferSourceAudioTrack,
 } from 'agora-rtc-sdk-ng';
 import {
   createLiveAgoraClient,
   createProductionMicTrack,
+  isMicPermissionDeniedError,
+  onAgoraAutoplayStateChange,
+  registerRemoteAudioTrack,
   safeLeaveAgoraClient,
   startSharedRtcMusicTrack,
   stopSharedRtcMusicTrack,
+  unlockAgoraAudioPlayback,
+  unregisterRemoteAudioTrack,
   watchAudioDeviceRouteChanges,
 } from './lib/agoraClient';
 import {
   type MediaPermissionStatus,
   getSettingsInstructions,
+  isEmbeddedIframe,
+  isPolicyBlockingFeature,
   queryMediaPermission,
-  requestMediaPermission,
+  saveCachedPermission,
   subscribeMediaPermissionChanges,
 } from './lib/mediaPermissions';
 import HostModerationManager from './HostModerationManager';
@@ -496,8 +503,11 @@ export default function PartyRoomConnected({
   useScreenWakeLock(true);
   const roomContainerRef = useRef<HTMLElement | null>(null);
   const clientRef = useRef<IAgoraRTCClient | null>(null);
+  const joinPromiseRef = useRef<Promise<boolean> | null>(null);
   const rtcCredsRef = useRef<{ appId: string; channel: string; token: string; uid: number } | null>(null);
-  const micRef = useRef<IMicrophoneAudioTrack | null>(null);
+  const micRef = useRef<ILocalAudioTrack | null>(null);
+  const micOnRef = useRef(false);
+  const lastLocalMicChangeAtRef = useRef(0);
   const rtcMusicTrackRef = useRef<IBufferSourceAudioTrack | null>(null);
   const remoteAudioTracksRef = useRef<Map<string, IRemoteAudioTrack>>(new Map());
   const subscribedUidsRef = useRef<Set<string>>(new Set());
@@ -521,6 +531,7 @@ export default function PartyRoomConnected({
   const [mySeat, setMySeat] = useState<number | null>(null);
   const [myAgoraUid, setMyAgoraUid] = useState<number | null>(null);
   const [micOn, setMicOn] = useState(false);
+  micOnRef.current = micOn;
   const [speakerOn, setSpeakerOn] = useState(true);
   const [speakingUids, setSpeakingUids] = useState<number[]>([]);
 
@@ -530,6 +541,8 @@ export default function PartyRoomConnected({
   const [permBusy, setPermBusy] = useState(false);
   const [permError, setPermError] = useState('');
   const [showSettingsHelp, setShowSettingsHelp] = useState(false);
+  const [permIframeBlocked, setPermIframeBlocked] = useState(false);
+  const [audioAutoplayBlocked, setAudioAutoplayBlocked] = useState(false);
   const pendingSeatAfterPermRef = useRef<number | null>(null);
 
   const [members, setMembers] = useState<any[]>([]);
@@ -719,12 +732,37 @@ export default function PartyRoomConnected({
     };
   }, [roomId]);
 
-  // Cleanly publish real device microphone via Agora with AEC/ANS/AGC + mobile fallback
-  const startLocalMicTransmission = async (): Promise<{
+  const closeTrackSafely = (track: ILocalAudioTrack | null | undefined) => {
+    if (!track) return;
+    try { track.stop(); } catch { /* ignore */ }
+    try { track.close(); } catch { /* ignore */ }
+  };
+
+  // Cleanly publish real device microphone via Agora with AEC/ANS/AGC + mobile fallback.
+  // Waits for any in-flight Agora join, never double-opens hardware, and never retains unpublished zombie tracks.
+  const startLocalMicTransmission = async (
+    preAcquiredTrack?: ILocalAudioTrack | null,
+  ): Promise<{
     ok: boolean;
     reason?: 'permission' | 'connection' | 'device';
     message?: string;
   }> => {
+    unlockAgoraAudioPlayback();
+
+    let createdTrack: ILocalAudioTrack | null = preAcquiredTrack || null;
+
+    // Wait for any in-flight initial room join before attempting publish
+    if (joinPromiseRef.current && clientRef.current?.connectionState === 'CONNECTING') {
+      try {
+        await Promise.race([
+          joinPromiseRef.current,
+          new Promise<boolean>((resolve) => window.setTimeout(() => resolve(false), 8500)),
+        ]);
+      } catch {
+        // Proceed to reconnect check below
+      }
+    }
+
     let client = clientRef.current;
     if ((!client || client.connectionState !== 'CONNECTED') && rtcCredsRef.current) {
       try {
@@ -735,11 +773,17 @@ export default function PartyRoomConnected({
         if (client.connectionState === 'DISCONNECTED') {
           await client.setClientRole('host');
           const { appId, channel, token: rtcToken, uid } = rtcCredsRef.current;
-          await client.join(appId, channel, rtcToken, uid);
+          await Promise.race([
+            client.join(appId, channel, rtcToken, uid),
+            new Promise<never>((_, reject) =>
+              window.setTimeout(() => reject(new Error('Voice server took too long to connect.')), 9000),
+            ),
+          ]);
           setConnected(true);
           setConnectionLabel('Live Voice Stage');
         }
       } catch (joinErr) {
+        if (createdTrack && createdTrack !== micRef.current) closeTrackSafely(createdTrack);
         return {
           ok: false,
           reason: 'connection',
@@ -747,34 +791,73 @@ export default function PartyRoomConnected({
         };
       }
     }
-    if (!client) {
-      return { ok: false, reason: 'connection', message: 'Voice engine is initializing. Please try again in a moment.' };
+
+    if (!client || client.connectionState !== 'CONNECTED') {
+      if (createdTrack && createdTrack !== micRef.current) closeTrackSafely(createdTrack);
+      return { ok: false, reason: 'connection', message: 'Voice engine is connecting. Please tap Mic again in a moment.' };
     }
+
     try {
       await client.setClientRole('host');
-      if (micRef.current) {
-        await micRef.current.setEnabled(true);
+
+      // Reuse existing live mic track if healthy; otherwise recreate cleanly
+      const existing = micRef.current;
+      const existingReadyState = existing?.getMediaStreamTrack?.()?.readyState;
+      if (existing && existingReadyState !== 'ended' && !createdTrack) {
+        await existing.setEnabled(true);
+        if (!client.localTracks.includes(existing)) {
+          await client.publish([existing]);
+        }
+        lastLocalMicChangeAtRef.current = Date.now();
+        micOnRef.current = true;
         setMicOn(true);
+        setMicPermission('granted');
+        saveCachedPermission('microphone', 'granted');
         void syncMicState(true);
         return { ok: true };
       }
-      const mic = await createProductionMicTrack();
-      micRef.current = mic;
+
+      if (existing) {
+        micRef.current = null;
+        if (client.localTracks.includes(existing)) {
+          await client.unpublish([existing]).catch(() => undefined);
+        }
+        closeTrackSafely(existing);
+      }
+
+      const mic = createdTrack || (await createProductionMicTrack());
+      createdTrack = mic;
+      await mic.setEnabled(true);
       await client.publish([mic]);
+
+      // Only persist micRef AFTER publish succeeds so we never leave an unpublished zombie track
+      micRef.current = mic;
+      lastLocalMicChangeAtRef.current = Date.now();
+      micOnRef.current = true;
       setMicOn(true);
+      setMicPermission('granted');
+      saveCachedPermission('microphone', 'granted');
       void syncMicState(true);
       return { ok: true };
     } catch (err: any) {
+      if (createdTrack && createdTrack !== micRef.current) {
+        closeTrackSafely(createdTrack);
+      }
+      lastLocalMicChangeAtRef.current = Date.now();
+      micOnRef.current = false;
       setMicOn(false);
-      const code = String(err?.code || err?.name || '');
-      if (code === 'PERMISSION_DENIED' || code === 'NotAllowedError' || code === 'PermissionDeniedError') {
+      if (isMicPermissionDeniedError(err)) {
         setMicPermission('denied');
-        return { ok: false, reason: 'permission', message: 'Microphone permission was denied.' };
+        return {
+          ok: false,
+          reason: 'permission',
+          message: 'Microphone access was blocked. Tap Allow in your browser or device settings and try again.',
+        };
       }
       return {
         ok: false,
         reason: 'device',
-        message: err instanceof Error ? err.message : 'Could not activate device microphone.',
+        message: err instanceof Error ? err.message : 'Could not activate device microphone. Please tap Mic again.',
       };
     }
   };
@@ -788,17 +871,18 @@ export default function PartyRoomConnected({
           await clientRef.current.unpublish([mic]).catch(() => undefined);
         }
       } catch { /* ignore */ }
-      try { mic.stop(); } catch { /* ignore */ }
-      try { mic.close(); } catch { /* ignore */ }
+      closeTrackSafely(mic);
     }
     if (demoteToAudience && clientRef.current) {
       await clientRef.current.setClientRole('audience').catch(() => undefined);
     }
+    lastLocalMicChangeAtRef.current = Date.now();
+    micOnRef.current = false;
     setMicOn(false);
   };
 
-  // Silent initial microphone permission check + live revocation & audio route listeners
-  // (Never traps users in a blocking Settings modal before the room has even rendered!)
+  // Silent initial microphone permission check + audio route listeners
+  // (Never kills an actively publishing real-device mic on bogus WebView permissions.query events)
   useEffect(() => {
     let alive = true;
     void queryMediaPermission('microphone').then((status) => {
@@ -809,11 +893,10 @@ export default function PartyRoomConnected({
     const unsubPerm = subscribeMediaPermissionChanges('microphone', (nextStatus) => {
       if (!alive) return;
       setMicPermission(nextStatus);
-      if (nextStatus === 'denied') {
-        void stopAndCloseLocalMic(false);
-        void syncMicState(false);
-        notify('Microphone permission was revoked in settings. Tap Mic to re-enable.');
-      }
+    });
+
+    const unsubAutoplay = onAgoraAutoplayStateChange((blocked) => {
+      if (alive) setAudioAutoplayBlocked(blocked);
     });
 
     const unsubAudioRoute = watchAudioDeviceRouteChanges(
@@ -826,6 +909,7 @@ export default function PartyRoomConnected({
     return () => {
       alive = false;
       unsubPerm();
+      unsubAutoplay();
       unsubAudioRoute();
     };
   }, []);
@@ -833,27 +917,52 @@ export default function PartyRoomConnected({
   const handleRequestMicPermission = async () => {
     setPermBusy(true);
     setPermError('');
-    const result = await requestMediaPermission('microphone');
-    setPermBusy(false);
-    setMicPermission(result.status);
-    if (result.status === 'granted') {
+    try {
+      // Acquire real microphone ONCE inside this tap gesture (zero double-open hardware lock!)
+      const liveTrack = await createProductionMicTrack();
+      setPermBusy(false);
+      setMicPermission('granted');
+      saveCachedPermission('microphone', 'granted');
       setPermPromptOpen(false);
       setShowSettingsHelp(false);
-      notify('Microphone access granted.');
-      if (isHost) {
-        const res = await startLocalMicTransmission();
-        if (!res.ok && res.message) notify(res.message);
-      } else if (pendingSeatAfterPermRef.current !== null) {
+      setPermIframeBlocked(false);
+
+      if (pendingSeatAfterPermRef.current !== null && !isHost) {
         const seat = pendingSeatAfterPermRef.current;
         pendingSeatAfterPermRef.current = null;
-        void takeSeat(seat, true);
-      } else if (mySeat !== null) {
-        const res = await startLocalMicTransmission();
-        if (!res.ok && res.message) notify(res.message);
+        void takeSeat(seat, liveTrack);
+        return;
       }
-    } else {
-      setPermError(result.errorMessage || 'Microphone access was not granted.');
-      setShowSettingsHelp(result.status === 'denied' && !result.iframeBlocked);
+
+      if (isHost || mySeat !== null) {
+        const res = await startLocalMicTransmission(liveTrack);
+        if (res.ok) {
+          notify('Microphone ON — broadcasting live');
+        } else if (res.message) {
+          notify(res.message);
+        }
+      } else {
+        closeTrackSafely(liveTrack);
+        notify('Microphone access granted.');
+      }
+    } catch (err: any) {
+      setPermBusy(false);
+      const denied = isMicPermissionDeniedError(err);
+      const iframeBlocked = Boolean(
+        isPolicyBlockingFeature('microphone') || (denied && isEmbeddedIframe()),
+      );
+      setMicPermission(denied ? 'denied' : 'prompt');
+      setPermIframeBlocked(iframeBlocked);
+      setPermError(
+        iframeBlocked
+          ? 'Even with device permission granted, this embedded preview blocks cross-origin microphone access. Open the full app directly in Chrome/Safari.'
+          : denied
+            ? 'Browser site permission for Microphone is still blocked. Tap the lock/tune icon in the address bar → Permissions → Allow Microphone, then tap Retry.'
+            : err instanceof Error
+              ? err.message
+              : 'Could not open device microphone right now. Please tap Retry.',
+      );
+      setShowSettingsHelp(denied && !iframeBlocked);
     }
   };
 
@@ -1364,30 +1473,53 @@ export default function PartyRoomConnected({
         clientRef.current = client;
         subscribedUidsRef.current.clear();
 
-        client.on('user-published', async (user, mediaType) => {
-          if (cancelled || !client || mediaType !== 'audio') return;
-          const uidKey = String(user.uid);
+        const subscribeRemoteUserAudio = async (activeClient: IAgoraRTCClient, remoteUser: any) => {
+          if (cancelled || !activeClient || !remoteUser) return;
+          const uidKey = String(remoteUser.uid);
           if (subscribedUidsRef.current.has(uidKey) && remoteAudioTracksRef.current.has(uidKey)) {
+            const existing = remoteAudioTracksRef.current.get(uidKey);
+            try {
+              existing?.setVolume(speakerOnRef.current ? 100 : 0);
+              existing?.play();
+            } catch { /* ignore */ }
             return;
           }
           try {
             subscribedUidsRef.current.add(uidKey);
-            await client.subscribe(user, mediaType);
+            await activeClient.subscribe(remoteUser, 'audio');
             if (cancelled) return;
-            if (user.audioTrack) {
-              const track = user.audioTrack as IRemoteAudioTrack;
+            if (remoteUser.audioTrack) {
+              const track = remoteUser.audioTrack as IRemoteAudioTrack;
               remoteAudioTracksRef.current.set(uidKey, track);
-              track.play();
+              registerRemoteAudioTrack(track);
               track.setVolume(speakerOnRef.current ? 100 : 0);
+              track.play();
             }
           } catch {
             subscribedUidsRef.current.delete(uidKey);
           }
+        };
+
+        const subscribeAllExistingRemoteUsers = async (activeClient: IAgoraRTCClient) => {
+          const users = Array.isArray(activeClient.remoteUsers) ? activeClient.remoteUsers : [];
+          for (const remoteUser of users) {
+            if (cancelled) return;
+            if (remoteUser?.hasAudio) {
+              await subscribeRemoteUserAudio(activeClient, remoteUser);
+            }
+          }
+        };
+
+        client.on('user-published', async (user, mediaType) => {
+          if (cancelled || !client || mediaType !== 'audio') return;
+          await subscribeRemoteUserAudio(client, user);
         });
 
         client.on('user-unpublished', (user, mediaType) => {
           if (mediaType === 'audio') {
             const uidKey = String(user.uid);
+            const prevTrack = remoteAudioTracksRef.current.get(uidKey);
+            unregisterRemoteAudioTrack(prevTrack);
             subscribedUidsRef.current.delete(uidKey);
             remoteAudioTracksRef.current.delete(uidKey);
           }
@@ -1395,6 +1527,8 @@ export default function PartyRoomConnected({
 
         client.on('user-left', (user) => {
           const uidKey = String(user.uid);
+          const prevTrack = remoteAudioTracksRef.current.get(uidKey);
+          unregisterRemoteAudioTrack(prevTrack);
           subscribedUidsRef.current.delete(uidKey);
           remoteAudioTracksRef.current.delete(uidKey);
         });
@@ -1404,6 +1538,16 @@ export default function PartyRoomConnected({
           if (curState === 'CONNECTED') {
             setConnected(true);
             setConnectionLabel('Live Voice Stage');
+            if (client) {
+              void subscribeAllExistingRemoteUsers(client);
+              // Re-publish local mic automatically if connection recovered after a mobile network blip
+              if (micOnRef.current && micRef.current && !client.localTracks.includes(micRef.current)) {
+                void client
+                  .setClientRole('host')
+                  .then(() => (micRef.current ? client!.publish([micRef.current]) : undefined))
+                  .catch(() => undefined);
+              }
+            }
           } else if (curState === 'RECONNECTING') {
             setConnected(false);
             setConnectionLabel('Reconnecting…');
@@ -1432,43 +1576,63 @@ export default function PartyRoomConnected({
           return;
         }
 
-        // Join Agora audio with a safe timeout so slow networks never trap the UI on "Connecting…"
-        try {
-          await Promise.race([
-            client.join(data.appId, data.channel, data.token, data.uid),
-            new Promise<never>((_, reject) =>
-              window.setTimeout(() => reject(new Error('Voice channel handshake timed out')), 9000),
-            ),
-          ]);
-          if (cancelled) {
-            clientRef.current = null;
-            await safeLeaveAgoraClient(client);
-            return;
+        // Join Agora audio with automatic 1-time retry on transient mobile/web handshake error
+        const joinTask = (async () => {
+          for (let attempt = 1; attempt <= 2; attempt += 1) {
+            if (cancelled) return false;
+            try {
+              if (client!.connectionState === 'DISCONNECTED') {
+                await Promise.race([
+                  client!.join(data.appId, data.channel, data.token, data.uid),
+                  new Promise<never>((_, reject) =>
+                    window.setTimeout(() => reject(new Error('Voice channel handshake timed out')), 10000),
+                  ),
+                ]);
+              }
+              if (cancelled) {
+                clientRef.current = null;
+                await safeLeaveAgoraClient(client);
+                return false;
+              }
+              setConnected(true);
+              setConnectionLabel('Live Voice Stage');
+              await subscribeAllExistingRemoteUsers(client!);
+              unlockAgoraAudioPlayback();
+              return true;
+            } catch {
+              if (attempt < 2 && !cancelled) {
+                await new Promise((resolve) => window.setTimeout(resolve, 700));
+              }
+            }
           }
-          setConnected(true);
-          setConnectionLabel('Live Voice Stage');
-        } catch {
           if (!cancelled) {
             setConnected(false);
             setConnectionLabel('Live Room');
           }
-        }
+          return false;
+        })();
+        joinPromiseRef.current = joinTask;
+        await joinTask;
+        joinPromiseRef.current = null;
+        if (cancelled) return;
 
-        // Host broadcast mic startup: if permission is already granted, auto-enable mic immediately!
-        // If prompt, show clean first-time Allow button (never auto-trap in Settings screen).
-        if (hostFlag && !cancelled) {
-          const perm = await queryMediaPermission('microphone');
-          if (cancelled) return;
-          setMicPermission(perm);
-          if (perm === 'granted') {
-            const micRes = await startLocalMicTransmission();
-            if (!micRes.ok && micRes.reason === 'permission' && !cancelled) {
-              setPermPromptOpen(true);
-              setShowSettingsHelp(false);
+        // Auto-enable real device microphone immediately for Host or returning Seated Guest (with 1 automatic retry)
+        if ((hostFlag || data.mySeat !== null) && !cancelled) {
+          let micRes = await startLocalMicTransmission();
+          if (!micRes.ok && micRes.reason !== 'permission' && !cancelled) {
+            await new Promise((resolve) => window.setTimeout(resolve, 550));
+            if (!cancelled) {
+              micRes = await startLocalMicTransmission();
             }
-          } else if (perm === 'prompt') {
-            setShowSettingsHelp(false);
-            setPermPromptOpen(true);
+          }
+          if (!micRes.ok && !cancelled) {
+            if (micRes.reason === 'permission') {
+              setPermError(micRes.message || '');
+              setShowSettingsHelp(false);
+              setPermPromptOpen(true);
+            } else if (micRes.message) {
+              notify(micRes.message);
+            }
           }
         }
       } catch (e) {
@@ -1487,17 +1651,18 @@ export default function PartyRoomConnected({
     void connect();
     return () => {
       cancelled = true;
+      joinPromiseRef.current = null;
       if (heartFlushTimerRef.current !== null) {
         window.clearTimeout(heartFlushTimerRef.current);
       }
+      remoteAudioTracksRef.current.forEach((tr) => unregisterRemoteAudioTrack(tr));
       subscribedUidsRef.current.clear();
       remoteAudioTracksRef.current.clear();
       try { rtcMusicTrackRef.current?.stopProcessAudioBuffer(); } catch { /* ignore */ }
       try { rtcMusicTrackRef.current?.stop(); } catch { /* ignore */ }
       try { rtcMusicTrackRef.current?.close(); } catch { /* ignore */ }
       rtcMusicTrackRef.current = null;
-      try { micRef.current?.stop(); } catch { /* ignore */ }
-      try { micRef.current?.close(); } catch { /* ignore */ }
+      closeTrackSafely(micRef.current);
       micRef.current = null;
       const activeClient = clientRef.current;
       clientRef.current = null;
@@ -1634,18 +1799,28 @@ export default function PartyRoomConnected({
           void stopLocalRtcMusic();
         }
 
-        // Sync if host muted or removed this guest from seat
+        // Sync if host explicitly muted or removed this guest from seat
+        // (Grace window + explicit mutedByHost check prevents stale Firestore polls from auto-muting a guest's freshly enabled mic!)
         if (!isHost && currentUid) {
           const meInRoom = serverMembers.find((m: any) => m.uid === currentUid);
           if (meInRoom) {
-            if (mySeat !== null && !meInRoom.seat) {
+            const withinLocalMicGrace = Date.now() - lastLocalMicChangeAtRef.current < 5000;
+            if (mySeat !== null && !meInRoom.seat && !withinLocalMicGrace) {
               await stopLocalRtcMusic();
               await stopAndCloseLocalMic(true);
               setMySeat(null);
               setMusicOpen(false);
               notify('The host moved you back to viewer mode.');
-            } else if (meInRoom.seat && meInRoom.micOn === false && micOn && micRef.current) {
+            } else if (
+              !withinLocalMicGrace &&
+              meInRoom.seat &&
+              meInRoom.micOn === false &&
+              meInRoom.mutedByHost === true &&
+              micOnRef.current &&
+              micRef.current
+            ) {
               await micRef.current.setEnabled(false).catch(() => undefined);
+              micOnRef.current = false;
               setMicOn(false);
               notify('Your microphone was muted by the host.');
             }
@@ -1759,7 +1934,7 @@ export default function PartyRoomConnected({
     void load();
     const timer = window.setInterval(load, 2200);
     return () => { alive = false; window.clearInterval(timer); };
-  }, [roomId, isHost, mySeat, micOn]);
+  }, [roomId, isHost, mySeat]);
 
   useEffect(() => {
     if (selectedRecipients.length) return;
@@ -1803,36 +1978,74 @@ export default function PartyRoomConnected({
     } catch { /* ignore */ }
   };
 
-  const takeSeat = async (seat: number, skipPermCheck = false) => {
+  const takeSeat = async (seat: number, preAcquiredTrack?: ILocalAudioTrack | null) => {
     if (isHost) {
+      if (preAcquiredTrack) closeTrackSafely(preAcquiredTrack);
       notify('You are already on the Host Throne.');
       return;
     }
-    if (members.some((m) => m.seat === seat)) return;
-    if (!skipPermCheck && micPermission !== 'granted') {
-      // Request native OS microphone permission directly inside the user tap gesture!
-      const permRes = await requestMediaPermission('microphone');
-      setMicPermission(permRes.status);
-      if (permRes.status !== 'granted') {
-        pendingSeatAfterPermRef.current = seat;
-        setPermError(permRes.errorMessage || '');
-        setShowSettingsHelp(permRes.status === 'denied' && !permRes.iframeBlocked);
-        setPermPromptOpen(true);
-        return;
+    if (members.some((m) => m.seat === seat)) {
+      if (preAcquiredTrack) closeTrackSafely(preAcquiredTrack);
+      return;
+    }
+    unlockAgoraAudioPlayback();
+
+    // Acquire the live microphone track ONCE directly inside the user tap gesture BEFORE the network call,
+    // so voice starts IMMEDIATELY on stepping onto stage. Never block joining the seat if mic is pending/unavailable!
+    let liveTrack: ILocalAudioTrack | null = preAcquiredTrack || null;
+    let micAcquireError: { denied: boolean; message: string } | null = null;
+    if (!liveTrack && !micRef.current) {
+      try {
+        liveTrack = await createProductionMicTrack();
+        setMicPermission('granted');
+        saveCachedPermission('microphone', 'granted');
+      } catch (err: any) {
+        const denied = isMicPermissionDeniedError(err);
+        setMicPermission(denied ? 'denied' : 'prompt');
+        micAcquireError = {
+          denied,
+          message: denied
+            ? 'Microphone access was blocked. Tap Allow in your browser or device settings and retry.'
+            : err instanceof Error
+              ? err.message
+              : 'Could not open device microphone right now.',
+        };
       }
     }
+
     try {
       const firebaseToken = await token();
       const result = await api.post('/api/party/room/seat', { firebaseToken, roomId, seat });
+      lastLocalMicChangeAtRef.current = Date.now();
       setMySeat(seat);
       setMembers(result.data.members || []);
-      const micRes = await startLocalMicTransmission();
+
+      if (micAcquireError && !liveTrack && !micRef.current) {
+        micOnRef.current = false;
+        setMicOn(false);
+        void syncMicState(false);
+        setPermError(micAcquireError.message);
+        setShowSettingsHelp(micAcquireError.denied);
+        setPermPromptOpen(true);
+        notify('Joined Seat ' + seat + ' — tap Allow Microphone to speak live.');
+        return;
+      }
+
+      const micRes = await startLocalMicTransmission(liveTrack);
       if (!micRes.ok) {
+        if (micRes.reason === 'permission') {
+          setPermError(micRes.message || '');
+          setShowSettingsHelp(true);
+          setPermPromptOpen(true);
+        }
         notify(micRes.message || ('Seated on Seat ' + seat + '. Tap Mic to speak live.'));
       } else {
         notify('You joined Seat ' + seat + ' with live microphone.');
       }
-    } catch (e) { notify(e instanceof Error ? e.message : 'Could not take this seat.'); }
+    } catch (e) {
+      if (liveTrack && liveTrack !== micRef.current) closeTrackSafely(liveTrack);
+      notify(e instanceof Error ? e.message : 'Could not take this seat.');
+    }
   };
 
   const joinFirstOpenSeat = () => {
@@ -1858,22 +2071,24 @@ export default function PartyRoomConnected({
   };
 
   const toggleMic = async () => {
+    unlockAgoraAudioPlayback();
     if (!isHost && mySeat === null) {
       notify('Tap any crystal + seat to speak on stage.');
       return;
     }
-    if (!micRef.current) {
-      // Request native OS permission right inside this tap gesture (no unnecessary 2-step modal!)
-      if (micPermission !== 'granted') {
-        const permRes = await requestMediaPermission('microphone');
-        setMicPermission(permRes.status);
-        if (permRes.status !== 'granted') {
-          setPermError(permRes.errorMessage || '');
-          setShowSettingsHelp(permRes.status === 'denied' && !permRes.iframeBlocked);
-          setPermPromptOpen(true);
-          return;
-        }
-      }
+
+    const currentTrack = micRef.current;
+    const trackHealthy =
+      Boolean(currentTrack) &&
+      currentTrack?.getMediaStreamTrack?.()?.readyState !== 'ended';
+    const isPublished = Boolean(
+      currentTrack &&
+        clientRef.current?.connectionState === 'CONNECTED' &&
+        clientRef.current.localTracks.includes(currentTrack),
+    );
+
+    // Turning mic ON (or repairing an ended/unpublished track): always run full startLocalMicTransmission directly inside tap!
+    if (!micOnRef.current || !trackHealthy || !isPublished) {
       const micRes = await startLocalMicTransmission();
       if (micRes.ok) {
         notify('Microphone ON — broadcasting live');
@@ -1886,11 +2101,14 @@ export default function PartyRoomConnected({
       }
       return;
     }
-    const nextMic = !micOn;
-    await micRef.current.setEnabled(nextMic);
-    setMicOn(nextMic);
-    void syncMicState(nextMic);
-    notify(nextMic ? 'Microphone ON — broadcasting live' : 'Microphone OFF — muted');
+
+    // Turning mic OFF cleanly
+    await currentTrack!.setEnabled(false);
+    lastLocalMicChangeAtRef.current = Date.now();
+    micOnRef.current = false;
+    setMicOn(false);
+    void syncMicState(false);
+    notify('Microphone OFF — muted');
   };
 
   const toggleRoomAudio = () => {
@@ -2389,10 +2607,27 @@ export default function PartyRoomConnected({
       ref={roomContainerRef}
       className={`live-experience party-room-experience party-room-connected party-reference-ui theme-${theme} seat-${seatStyle} frame-${seatFrame} seats-${selectedSeats} ${commentFocused ? 'is-comment-typing' : ''}`}
       style={{ height: `${stableHeight}px`, minHeight: `${stableHeight}px`, maxHeight: `${stableHeight}px` }}
-      onPointerDownCapture={unlockGiftAudio}
+      onPointerDownCapture={() => {
+        unlockGiftAudio();
+        unlockAgoraAudioPlayback();
+      }}
       onDoubleClick={handleStageDoubleTap}
       onTouchEnd={handleStageTouchEnd}
     >
+      {audioAutoplayBlocked && (
+        <button
+          type="button"
+          className="pp-audio-unlock-pill"
+          onClick={(e) => {
+            e.stopPropagation();
+            unlockAgoraAudioPlayback();
+            setAudioAutoplayBlocked(false);
+          }}
+        >
+          <Volume2 size={14} />
+          <span>Tap to Hear Live Voices</span>
+        </button>
+      )}
       {/* Hidden Real Audio Element for Full-Song Fallback Playback */}
       <audio
         ref={musicAudioRef}
@@ -2946,15 +3181,23 @@ export default function PartyRoomConnected({
           <section className="pf-studio-panel pr-perm-modal" onClick={(e) => e.stopPropagation()}>
             <div className="pf-studio-handle" />
             <div className="pr-perm-icon-ring">
-              {showSettingsHelp ? <MicOff size={26} /> : <Mic size={26} />}
+              {showSettingsHelp || permIframeBlocked ? <MicOff size={26} /> : <Mic size={26} />}
             </div>
-            <h3>{showSettingsHelp ? settingsGuide.title : 'Allow Microphone Access'}</h3>
+            <h3>
+              {permIframeBlocked
+                ? 'Open Directly for Live Mic'
+                : showSettingsHelp
+                  ? settingsGuide.title
+                  : 'Allow Microphone Access'}
+            </h3>
             <p className="pr-perm-desc">
-              {showSettingsHelp
-                ? 'Microphone access is currently blocked by your device or browser settings. Follow these steps to enable live voice participation:'
-                : 'Microphone permission is needed for live audio participation when hosting or taking a seat on stage. You can still mute or unmute your mic anytime.'}
+              {permIframeBlocked
+                ? 'Your device permission is on, but this embedded preview frame restricts live microphone access. Open Pardais Party directly in Chrome/Safari to speak live.'
+                : showSettingsHelp
+                  ? 'Microphone access is currently blocked for this site in your browser. Follow these steps to enable live voice participation:'
+                  : 'Microphone permission is needed for live audio participation when hosting or taking a seat on stage. You can still mute or unmute your mic anytime.'}
             </p>
-            {showSettingsHelp && (
+            {showSettingsHelp && !permIframeBlocked && (
               <ol className="pr-perm-steps">
                 {settingsGuide.steps.map((step, i) => (
                   <li key={i}>{step}</li>
@@ -2963,15 +3206,29 @@ export default function PartyRoomConnected({
             )}
             {permError && <p className="pr-perm-err">{permError}</p>}
             <div className="pr-perm-actions">
-              <button
-                type="button"
-                className="pr-perm-primary"
-                disabled={permBusy}
-                onClick={() => void handleRequestMicPermission()}
-              >
-                <Mic size={16} />
-                <span>{permBusy ? 'Checking…' : showSettingsHelp ? 'Retry Microphone' : 'Allow Microphone'}</span>
-              </button>
+              {permIframeBlocked && typeof window !== 'undefined' ? (
+                <a
+                  href={window.location.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="pr-perm-primary"
+                  style={{ textDecoration: 'none' }}
+                  onClick={() => setPermPromptOpen(false)}
+                >
+                  <ExternalLink size={16} />
+                  <span>Open Full App in Browser</span>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  className="pr-perm-primary"
+                  disabled={permBusy}
+                  onClick={() => void handleRequestMicPermission()}
+                >
+                  <Mic size={16} />
+                  <span>{permBusy ? 'Checking…' : showSettingsHelp ? 'Retry Microphone' : 'Allow Microphone'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 className="pr-perm-secondary"

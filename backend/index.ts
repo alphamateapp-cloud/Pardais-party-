@@ -5585,12 +5585,13 @@ export const handler = router({
       if (targetUid === room.ownerUid) {
         updates.hostMicOn = nextMic;
       }
+      const hostForceMute = Boolean(isHost && targetUid !== room.ownerUid && !nextMic);
       updates.members = members.map((m: any) => {
         if (m.uid !== targetUid) return m;
         if (body.kickSeat && isHost && targetUid !== room.ownerUid) {
-          return { ...m, seat: null, micOn: false };
+          return { ...m, seat: null, micOn: false, mutedByHost: false };
         }
-        return { ...m, micOn: nextMic };
+        return { ...m, micOn: nextMic, mutedByHost: hostForceMute };
       });
       if (body.kickSeat && isHost && targetUid !== room.ownerUid) {
         const target = members.find((m: any) => m.uid === targetUid);
@@ -5913,7 +5914,7 @@ export const handler = router({
       const isModerator = modUids.has(user.uid);
       const next = members.map((m: any) =>
         m.uid === user.uid
-          ? { ...m, name: myName, username: myUsername, publicId: myPublicId, photoURL: myPhoto, level: myLevel, vipLabel: myVip, agencyBadge: myAgency, isModerator, seat, micOn: true }
+          ? { ...m, name: myName, username: myUsername, publicId: myPublicId, photoURL: myPhoto, level: myLevel, vipLabel: myVip, agencyBadge: myAgency, isModerator, seat, micOn: true, mutedByHost: false }
           : m
       );
       if (!next.some((m: any) => m.uid === user.uid)) {
@@ -5930,6 +5931,7 @@ export const handler = router({
           isModerator,
           seat,
           micOn: true,
+          mutedByHost: false,
           giftCoins: 0,
           joinedAt: new Date(),
         });

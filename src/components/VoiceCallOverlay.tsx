@@ -11,13 +11,17 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import type { IAgoraRTCClient, IMicrophoneAudioTrack } from 'agora-rtc-sdk-ng';
+import type { IAgoraRTCClient, ILocalAudioTrack, IRemoteAudioTrack } from 'agora-rtc-sdk-ng';
 import { api, resolveMediaUrl } from '../lib/apiClient';
 import { auth } from '../firebase';
 import {
   createLiveAgoraClient,
   createProductionMicTrack,
+  isMicPermissionDeniedError,
+  registerRemoteAudioTrack,
   safeLeaveAgoraClient,
+  unlockAgoraAudioPlayback,
+  unregisterRemoteAudioTrack,
 } from '../lib/agoraClient';
 import { realtimeClient } from '../lib/realtimeClient';
 import { VerifiedBadge } from './VerifiedBadge';
@@ -76,8 +80,8 @@ export function VoiceCallOverlay({
   const [audioHint, setAudioHint] = useState('');
 
   const agoraClientRef = useRef<IAgoraRTCClient | null>(null);
-  const micTrackRef = useRef<IMicrophoneAudioTrack | null>(null);
-  const remoteTracksRef = useRef<Map<string | number, any>>(new Map());
+  const micTrackRef = useRef<ILocalAudioTrack | null>(null);
+  const remoteTracksRef = useRef<Map<string | number, IRemoteAudioTrack>>(new Map());
   const joinedChannelRef = useRef<string>('');
   const toneTimerRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -107,6 +111,7 @@ export function VoiceCallOverlay({
 
   const cleanupAgoraAudio = useCallback(async () => {
     joinedChannelRef.current = '';
+    remoteTracksRef.current.forEach((tr) => unregisterRemoteAudioTrack(tr));
     remoteTracksRef.current.clear();
     const mic = micTrackRef.current;
     micTrackRef.current = null;
@@ -365,28 +370,37 @@ export function VoiceCallOverlay({
         const client = createLiveAgoraClient();
         agoraClientRef.current = client;
 
-        client.on('user-published', async (user, mediaType) => {
-          if (mediaType !== 'audio') return;
+        const subscribePeerAudio = async (user: any) => {
           try {
             await client.subscribe(user, 'audio');
-            const track = user.audioTrack;
+            const track = user.audioTrack as IRemoteAudioTrack | undefined;
             if (track) {
               remoteTracksRef.current.set(user.uid, track);
+              registerRemoteAudioTrack(track);
+              unlockAgoraAudioPlayback();
               track.setVolume(speakerLoud ? 100 : 45);
               track.play();
             }
           } catch {
             // ignore transient subscribe error
           }
+        };
+
+        client.on('user-published', async (user, mediaType) => {
+          if (mediaType !== 'audio') return;
+          await subscribePeerAudio(user);
         });
 
         client.on('user-unpublished', (user, mediaType) => {
           if (mediaType === 'audio') {
+            unregisterRemoteAudioTrack(remoteTracksRef.current.get(user.uid));
             remoteTracksRef.current.delete(user.uid);
           }
         });
 
-        client.on('user-left', () => {
+        client.on('user-left', (user) => {
+          unregisterRemoteAudioTrack(remoteTracksRef.current.get(user.uid));
+          remoteTracksRef.current.delete(user.uid);
           // If the other side leaves the channel after connected, end gracefully
           if (activeCallRef.current?.callId === call.callId && activeCallRef.current.phase === 'connected') {
             notify('Call ended.');
@@ -402,6 +416,13 @@ export function VoiceCallOverlay({
           return;
         }
 
+        // Subscribe to any peer already publishing audio in this channel
+        for (const existingPeer of client.remoteUsers || []) {
+          if (existingPeer?.hasAudio) {
+            await subscribePeerAudio(existingPeer);
+          }
+        }
+
         try {
           const micTrack = await createProductionMicTrack();
           if (activeCallRef.current?.callId !== call.callId) {
@@ -410,15 +431,18 @@ export function VoiceCallOverlay({
             await cleanupAgoraAudio();
             return;
           }
-          micTrackRef.current = micTrack;
+          await micTrack.setEnabled(true);
           await client.publish([micTrack]);
+          micTrackRef.current = micTrack;
+          setMicMuted(false);
           setAudioHint('');
         } catch (micErr) {
-          setAudioHint('Microphone blocked — tap Mute/Mic in browser settings to speak.');
+          setMicMuted(true);
+          setAudioHint('Tap Mic button below to enable your microphone.');
           notify(
-            micErr instanceof Error && /permission|notallowed/i.test(micErr.message)
+            isMicPermissionDeniedError(micErr)
               ? 'Please allow microphone access to speak on this call.'
-              : 'Microphone could not be started.',
+              : 'Tap Mic to activate your microphone.',
           );
         }
 
@@ -471,15 +495,60 @@ export function VoiceCallOverlay({
   };
 
   const handleToggleMute = async () => {
+    unlockAgoraAudioPlayback();
     const nextMuted = !micMuted;
-    setMicMuted(nextMuted);
-    if (micTrackRef.current) {
-      try {
-        await micTrackRef.current.setEnabled(!nextMuted);
-      } catch {
-        // ignore
+    const client = agoraClientRef.current;
+
+    if (!nextMuted) {
+      let track = micTrackRef.current;
+      const ended = track?.getMediaStreamTrack?.()?.readyState === 'ended';
+      if (!track || ended) {
+        if (track) {
+          try { track.stop(); } catch { /* ignore */ }
+          try { track.close(); } catch { /* ignore */ }
+          micTrackRef.current = null;
+        }
+        try {
+          track = await createProductionMicTrack();
+          await track.setEnabled(true);
+          if (client && client.connectionState === 'CONNECTED') {
+            await client.setClientRole('host');
+            await client.publish([track]);
+          }
+          micTrackRef.current = track;
+          setAudioHint('');
+        } catch (err) {
+          setMicMuted(true);
+          notify(
+            isMicPermissionDeniedError(err)
+              ? 'Microphone permission blocked — allow microphone in device/browser settings.'
+              : 'Could not enable microphone. Tap Mic again.',
+          );
+          return;
+        }
+      } else {
+        try {
+          await track.setEnabled(true);
+          if (client && client.connectionState === 'CONNECTED' && !client.localTracks.includes(track)) {
+            await client.publish([track]);
+          }
+          setAudioHint('');
+        } catch {
+          // ignore
+        }
+      }
+      setMicMuted(false);
+    } else {
+      setMicMuted(true);
+      if (micTrackRef.current) {
+        try {
+          await micTrackRef.current.setEnabled(false);
+        } catch {
+          // ignore
+        }
       }
     }
+
     if (activeCall) {
       realtimeClient.sendCallMute(activeCall.peer.uid, activeCall.callId, nextMuted);
     }
