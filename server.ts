@@ -1,7 +1,7 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { handler, uploadReelViaServerProxy, uploadGiftMediaAsAdmin, fetchGiftMediaByParam, uploadChatMediaViaServerProxy, fetchChatMediaById, verifyRealtimeAuthToken, isBackendInFallbackMode } from './backend/index.ts';
+import { handler, uploadReelViaServerProxy, uploadGiftMediaAsAdmin, fetchGiftMediaByParam, uploadChatMediaViaServerProxy, fetchChatMediaById, verifyRealtimeAuthToken, isBackendInFallbackMode, agoraCredentials } from './backend/index.ts';
 import { mountRouter } from './backend/httpRouter.ts';
 import { attachRealtimeWebSocketServer, closeRealtimeWebSocketServer } from './backend/realtimeHub.ts';
 
@@ -29,6 +29,83 @@ async function shouldBridgeToRailwayPreview(req: Request): Promise<boolean> {
   const reqPath = String(req.originalUrl || req.url || '').split('?')[0];
   if (reqPath === '/api/_healthcheck' || reqPath === '/api/public/runtime-config') return false;
   return isBackendInFallbackMode();
+}
+
+const AGORA_HEX_ID_RE = /^[0-9a-fA-F]{32}$/;
+
+async function enrichBridgedAgoraPayload(payload: any, reqPath: string): Promise<boolean> {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+
+  const isAudienceRoute =
+    reqPath.includes('/api/live/join') ||
+    (reqPath.includes('/api/live/token') && payload.role === 'audience');
+  const role: 'audience' | 'publisher' = isAudienceRoute ? 'audience' : 'publisher';
+
+  const patchTarget = async (target: any): Promise<boolean> => {
+    if (!target || typeof target !== 'object') return false;
+    if (typeof target.channel !== 'string' || !target.channel.trim()) return false;
+    if (!('appId' in target) && !('token' in target)) return false;
+
+    const channel = String(target.channel || '').trim();
+    const rawAppId = typeof target.appId === 'string' ? target.appId.trim() : '';
+    const rawToken = typeof target.token === 'string' ? target.token.trim() : '';
+    const numericUid = Number(target.uid);
+    const uid = Number.isFinite(numericUid) && numericUid > 0 ? numericUid : 0;
+
+    let mutated = false;
+    if (target.channel !== channel) {
+      target.channel = channel;
+      mutated = true;
+    }
+    if (typeof target.appId === 'string' && target.appId !== rawAppId) {
+      target.appId = rawAppId;
+      mutated = true;
+    }
+    if (typeof target.token === 'string' && target.token !== rawToken) {
+      target.token = rawToken;
+      mutated = true;
+    }
+
+    try {
+      const localRtc = await agoraCredentials(channel, uid, role);
+      const localAppId = typeof localRtc?.appId === 'string' ? localRtc.appId.trim() : '';
+      const localToken = typeof localRtc?.token === 'string' ? localRtc.token.trim() : '';
+
+      if (AGORA_HEX_ID_RE.test(localAppId)) {
+        const upstreamAppIdValid = AGORA_HEX_ID_RE.test(rawAppId);
+        // If upstream App ID is missing/malformed, or shares the same App ID with a missing/broken token,
+        // repair directly in-place with the clean locally signed token.
+        if (!upstreamAppIdValid || (localAppId === rawAppId && !rawToken && localToken)) {
+          target.appId = localAppId;
+          target.token = localToken || null;
+          if (!uid && localRtc.uid) target.uid = localRtc.uid;
+          mutated = true;
+        } else if (localAppId !== rawAppId || (localToken && localToken !== rawToken)) {
+          // Preserve Railway's primary credentials for cross-client compatibility, while attaching
+          // verified local preview Agora credentials as an automatic zero-latency fallback if Railway's
+          // Agora gateway rejects the preview origin or project key.
+          target.fallbackRtc = {
+            appId: localAppId,
+            channel,
+            token: localToken || null,
+            uid: uid || localRtc.uid || 0,
+          };
+          mutated = true;
+        }
+      }
+    } catch {
+      // Local AGORA_APP_ID / AGORA_APP_CERTIFICATE not set; keep sanitized Railway payload
+    }
+
+    return mutated;
+  };
+
+  let changed = await patchTarget(payload);
+  if (payload.rtc && typeof payload.rtc === 'object') {
+    const nestedChanged = await patchTarget(payload.rtc);
+    changed = changed || nestedChanged;
+  }
+  return changed;
 }
 
 function parseAllowedOrigins(): Set<string> {
@@ -466,7 +543,27 @@ async function startServer() {
         }
       }
 
+      let outBuf = responseBuf;
       const contentType = upstream.headers.get('content-type');
+      const reqPathOnly = String(req.originalUrl || req.url || '').split('?')[0];
+      if (
+        upstream.ok &&
+        contentType &&
+        contentType.toLowerCase().includes('application/json') &&
+        (reqPathOnly.startsWith('/api/party/room/join') ||
+          reqPathOnly.startsWith('/api/live/') ||
+          reqPathOnly.startsWith('/api/chat/call/'))
+      ) {
+        try {
+          const parsed = JSON.parse(responseBuf.toString('utf8'));
+          if (await enrichBridgedAgoraPayload(parsed, reqPathOnly)) {
+            outBuf = Buffer.from(JSON.stringify(parsed), 'utf8');
+          }
+        } catch {
+          // Leave raw upstream response untouched if JSON parse fails
+        }
+      }
+
       const cacheControl = upstream.headers.get('cache-control');
       const contentRange = upstream.headers.get('content-range');
       const acceptRanges = upstream.headers.get('accept-ranges');
@@ -475,8 +572,8 @@ async function startServer() {
       if (contentRange) res.setHeader('Content-Range', contentRange);
       if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
       res.setHeader('X-Pardais-Data-Source', 'railway-live');
-      res.setHeader('Content-Length', String(responseBuf.length));
-      res.status(upstream.status).end(responseBuf);
+      res.setHeader('Content-Length', String(outBuf.length));
+      res.status(upstream.status).end(outBuf);
     } catch (bridgeErr) {
       const msg = bridgeErr instanceof Error ? bridgeErr.message : String(bridgeErr);
       console.warn('[Preview Railway Bridge] Upstream request failed:', req.originalUrl, msg);

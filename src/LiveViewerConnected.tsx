@@ -3,10 +3,12 @@ import { createPortal } from 'react-dom';
 import AgoraRTC, { type IAgoraRTCClient, type IRemoteAudioTrack, type IRemoteVideoTrack } from 'agora-rtc-sdk-ng';
 import {
   createLiveAgoraClient,
+  joinAgoraChannelSafely,
   registerRemoteAudioTrack,
   safeLeaveAgoraClient,
   unlockAgoraAudioPlayback,
   unregisterRemoteAudioTrack,
+  type AgoraJoinCreds,
 } from './lib/agoraClient';
 import { api, resolveMediaUrl } from './lib/apiClient';
 import { auth } from './firebase';
@@ -313,7 +315,7 @@ export default function LiveViewerConnected({ live, onClose, onOpenWallet, notif
   );
 
   const switchViewerChannel = useCallback(
-    async (rtc: { appId: string; channel: string; token: string; uid: number }) => {
+    async (rtc: AgoraJoinCreds) => {
       if (!rtc.channel || rtc.channel === activeChannelRef.current || switchingChannelRef.current) return;
       switchingChannelRef.current = true;
       try {
@@ -328,7 +330,10 @@ export default function LiveViewerConnected({ live, onClose, onOpenWallet, notif
         clientRef.current = nextClient;
         attachViewerListeners(nextClient);
         await nextClient.setClientRole('audience');
-        await nextClient.join(rtc.appId, rtc.channel, rtc.token, rtc.uid);
+        const joinOutcome = await joinAgoraChannelSafely(nextClient, rtc, { role: 'audience' });
+        if (!joinOutcome.ok) {
+          throw new Error(joinOutcome.message);
+        }
         activeChannelRef.current = rtc.channel;
         await subscribeExistingRemoteUsers(nextClient);
         setRemoteTick((t) => t + 1);
@@ -511,7 +516,20 @@ export default function LiveViewerConnected({ live, onClose, onOpenWallet, notif
           await safeLeaveAgoraClient(client);
           return;
         }
-        await client.join(data.appId, data.channel, data.token, data.uid);
+        const joinOutcome = await joinAgoraChannelSafely(
+          client,
+          {
+            appId: data.appId,
+            channel: data.channel,
+            token: data.token,
+            uid: data.uid,
+            fallbackRtc: data.fallbackRtc || null,
+          },
+          { role: 'audience' },
+        );
+        if (!joinOutcome.ok) {
+          throw new Error(joinOutcome.message);
+        }
         activeChannelRef.current = data.channel;
         await subscribeExistingRemoteUsers(client);
         setRemoteTick((t) => t + 1);

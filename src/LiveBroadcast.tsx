@@ -11,12 +11,14 @@ import {
   createLiveAgoraClient,
   createProductionMicTrack,
   isMicPermissionDeniedError,
+  joinAgoraChannelSafely,
   registerRemoteAudioTrack,
   safeLeaveAgoraClient,
   startSharedRtcMusicTrack,
   stopSharedRtcMusicTrack,
   unlockAgoraAudioPlayback,
   unregisterRemoteAudioTrack,
+  type AgoraJoinCreds,
 } from './lib/agoraClient';
 import {
   Camera,
@@ -322,7 +324,7 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
   );
 
   const switchAgoraChannel = useCallback(
-    async (rtc: { appId: string; channel: string; token: string; uid: number }) => {
+    async (rtc: AgoraJoinCreds) => {
       if (!rtc.channel || rtc.channel === activeChannelRef.current || switchingChannelRef.current) return;
       switchingChannelRef.current = true;
       try {
@@ -349,7 +351,10 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
         clientRef.current = nextClient;
         attachClientListeners(nextClient);
         await nextClient.setClientRole('host');
-        await nextClient.join(rtc.appId, rtc.channel, rtc.token, rtc.uid);
+        const joinOutcome = await joinAgoraChannelSafely(nextClient, rtc, { role: 'host' });
+        if (!joinOutcome.ok) {
+          throw new Error(joinOutcome.message);
+        }
 
         // Ensure microphone track is healthy & re-created if ended during teardown
         const currentMic = tracksRef.current[0] as ILocalAudioTrack | null | undefined;
@@ -434,7 +439,20 @@ export default function LiveBroadcast({ title, onClose, notify, onVisitProfile, 
           await safeLeaveAgoraClient(client);
           return;
         }
-        await client.join(data.appId, data.channel, data.token, data.uid);
+        const joinOutcome = await joinAgoraChannelSafely(
+          client,
+          {
+            appId: data.appId,
+            channel: data.channel,
+            token: data.token,
+            uid: data.uid,
+            fallbackRtc: data.fallbackRtc || null,
+          },
+          { role: 'host' },
+        );
+        if (!joinOutcome.ok) {
+          throw new Error(joinOutcome.message);
+        }
         if (cancelled) {
           clientRef.current = null;
           await safeLeaveAgoraClient(client);

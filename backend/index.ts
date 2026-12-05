@@ -1470,19 +1470,30 @@ function createR2PostPolicy({ accountId, accessKeyId, secretAccessKey, bucket, k
     fields,
   };
 }
-async function agoraCredentials(channel, uid, role) {
+export async function agoraCredentials(channel, uid, role) {
   const [appId, certificate] = await Promise.all([
-    secrets.readSecret('AGORA_APP_ID'),
-    secrets.readSecret('AGORA_APP_CERTIFICATE'),
+    readFirstSecret(['AGORA_APP_ID']),
+    readFirstSecret(['AGORA_APP_CERTIFICATE']),
   ]);
   const ttl = 3600;
+  const token =
+    appId && certificate
+      ? RtcTokenBuilder.buildTokenWithUid(
+          appId,
+          certificate,
+          channel,
+          uid,
+          role === 'audience' ? RtcRole.SUBSCRIBER : RtcRole.PUBLISHER,
+          ttl,
+          ttl,
+        )
+      : null;
   return {
-    appId, channel, uid, expiresIn: ttl,
-    token: RtcTokenBuilder.buildTokenWithUid(
-      appId, certificate, channel, uid,
-      role === 'audience' ? RtcRole.SUBSCRIBER : RtcRole.PUBLISHER,
-      ttl, ttl
-    ),
+    appId,
+    channel,
+    uid,
+    expiresIn: ttl,
+    token,
   };
 }
 export const handler = router({

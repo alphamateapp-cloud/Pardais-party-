@@ -18,6 +18,7 @@ import {
   createLiveAgoraClient,
   createProductionMicTrack,
   isMicPermissionDeniedError,
+  joinAgoraChannelSafely,
   registerRemoteAudioTrack,
   safeLeaveAgoraClient,
   unlockAgoraAudioPlayback,
@@ -409,7 +410,20 @@ export function VoiceCallOverlay({
         });
 
         await client.setClientRole('host');
-        await client.join(rtc.appId, rtc.channel || call.channel, rtc.token, rtc.uid);
+        const joinOutcome = await joinAgoraChannelSafely(
+          client,
+          {
+            appId: rtc.appId,
+            channel: rtc.channel || call.channel,
+            token: rtc.token,
+            uid: rtc.uid,
+            fallbackRtc: (rtc as any).fallbackRtc || null,
+          },
+          { role: 'host' },
+        );
+        if (!joinOutcome.ok) {
+          throw new Error(joinOutcome.message);
+        }
 
         if (activeCallRef.current?.callId !== call.callId) {
           await cleanupAgoraAudio();
