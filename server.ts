@@ -1,7 +1,19 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { handler, uploadReelViaServerProxy, uploadGiftMediaAsAdmin, fetchGiftMediaByParam, uploadChatMediaViaServerProxy, fetchChatMediaById, verifyRealtimeAuthToken, isBackendInFallbackMode, agoraCredentials } from './backend/index.ts';
+import {
+  handler,
+  uploadReelViaServerProxy,
+  uploadGiftMediaAsAdmin,
+  fetchGiftMediaByParam,
+  uploadChatMediaViaServerProxy,
+  fetchChatMediaById,
+  verifyRealtimeAuthToken,
+  isBackendInFallbackMode,
+  agoraCredentials,
+  warmupPersistenceOnStartup,
+  flushPersistenceBeforeShutdown,
+} from './backend/index.ts';
 import { mountRouter } from './backend/httpRouter.ts';
 import { attachRealtimeWebSocketServer, closeRealtimeWebSocketServer } from './backend/realtimeHub.ts';
 
@@ -657,23 +669,39 @@ async function startServer() {
     console.log(`Pardais Party server listening on http://0.0.0.0:${PORT} (${isProduction ? 'production' : 'development'})`);
   });
 
+  // Hydrate durable cloud persistence and recover any existing R2 reels immediately on boot
+  // (only on the authoritative Railway backend or standalone runtime, never from a bridged preview)
+  const isAuthoritativeServer =
+    isRailwayRuntime || process.env.DISABLE_PREVIEW_RAILWAY_BRIDGE === 'true' || !PREVIEW_UPSTREAM_API_BASE;
+  if (isAuthoritativeServer) {
+    void warmupPersistenceOnStartup();
+  }
+
   // Attach real-time WebSocket hub for Active Chat, presence, typing, and instant Push Notifications
   attachRealtimeWebSocketServer(server, verifyRealtimeAuthToken);
 
-  // Graceful shutdown for Railway zero-downtime deploys
+  // Graceful shutdown for Railway zero-downtime deploys (flush all durable writes before exiting!)
   let shuttingDown = false;
   const shutdown = (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    console.log(`Received ${signal}, shutting down Pardais Party server gracefully...`);
+    console.log(`Received ${signal}, flushing persistent data and shutting down Pardais Party server gracefully...`);
     closeRealtimeWebSocketServer();
-    server.close(() => {
-      process.exit(0);
-    });
-    setTimeout(() => {
+    const forceTimer = setTimeout(() => {
       console.error('Forced server exit after shutdown timeout.');
       process.exit(1);
-    }, 10000).unref();
+    }, 10000);
+    forceTimer.unref();
+
+    const flushTask = isAuthoritativeServer ? flushPersistenceBeforeShutdown() : Promise.resolve();
+    void Promise.race([
+      flushTask,
+      new Promise((resolve) => setTimeout(resolve, 6000)),
+    ]).finally(() => {
+      server.close(() => {
+        process.exit(0);
+      });
+    });
   };
 
   process.on('SIGTERM', () => shutdown('SIGTERM'));
