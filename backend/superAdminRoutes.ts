@@ -2392,11 +2392,12 @@ export function createSuperAdminRoutes({ verifiedUser, services, databaseId }: D
       try {
         const admin = await requireSuperAdmin(ctx);
         const body = (ctx.body || {}) as Record<string, unknown>;
-        const sanitized = normalizePkConfig(body);
+        const sanitized = normalizePkConfig({ ...body, doubleTapConfigVersion: 2 });
         const { db } = await services();
         const now = new Date();
         await db.collection('ppAdminConfig').doc('pkConfig').set({
           ...sanitized,
+          doubleTapConfigVersion: 2,
           key: 'pkConfig',
           updatedBy: admin.email,
           updatedAt: now,

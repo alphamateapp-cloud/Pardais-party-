@@ -235,9 +235,15 @@ function enrichPkSessionPayload(id: string, sd: Record<string, any>, nowMs: numb
     rightBooster: (sd.rightBooster || null) as PkActiveBoosterState | null,
     config: cfg,
   });
+  const recentGifts = Array.isArray(sd.recentGifts)
+    ? sd.recentGifts.filter((g: any) => g && g.id && nowMs - Number(g.createdAtMs || 0) < 60_000).slice(-12)
+    : sd.latestGift && sd.latestGift.id && nowMs - Number(sd.latestGift.createdAtMs || 0) < 60_000
+      ? [sd.latestGift]
+      : [];
   return {
     id,
     ...sd,
+    recentGifts,
     pkStartedAt: sd.pkStartedAt?.toDate?.()?.toISOString?.() || null,
     pkEndsAt: sd.pkEndsAt?.toDate?.()?.toISOString?.() || null,
     pkRequestedAt: sd.pkRequestedAt?.toDate?.()?.toISOString?.() || null,
@@ -4000,6 +4006,10 @@ export const handler = router({
         .filter((inv: any) => inv.status === 'pending' && nowMs - inv.createdAtMs < 5 * 60 * 1000)
         .sort((a: any, b: any) => b.createdAtMs - a.createdAtMs);
 
+      const recentLiveGifts = Array.isArray(live.recentGifts)
+        ? live.recentGifts.filter((g: any) => g && g.id && nowMs - Number(g.createdAtMs || 0) < 60_000).slice(-12)
+        : [];
+
       return json({
         status: live.status,
         cameraOn: live.cameraOn !== false,
@@ -4019,6 +4029,7 @@ export const handler = router({
         outgoingInvite: outgoingInvites[0] || null,
         latestEntry,
         recentLevelUps,
+        recentGifts: recentLiveGifts,
         music: live.music || null,
       });
     } catch (e) { return error(e instanceof Error ? e.message : 'Could not load live status.', 500); }
@@ -5404,19 +5415,29 @@ export const handler = router({
 
           const latestGift: Record<string, any> = {
             id: giftEventRef.id,
+            giftId: resolvedGiftId,
             senderUid: user.uid,
             senderName,
             senderPhoto,
+            recipientUid: hostUid,
             giftName: resolvedName,
             comboQuantity: calc.comboQuantity,
             totalCoins: calc.totalCoins,
             targetSide,
             targetHostName: hostName,
             imageUrl,
+            animationUrl,
+            animationType,
+            opacity: giftOpacity,
+            volume: giftVolume,
             effectiveMultiplier: multRes.acceptingScore ? multRes.effectiveMultiplier : 1,
             pkScoreAdded: multRes.acceptingScore ? calc.totalCoins * multRes.effectiveMultiplier : 0,
             createdAtMs: nowMs,
           };
+          const prevPkRecentGifts: any[] = Array.isArray(pkSession.recentGifts)
+            ? pkSession.recentGifts.filter((g: any) => g && g.id && nowMs - Number(g.createdAtMs || 0) < 60_000)
+            : [];
+          const nextPkRecentGifts = [...prevPkRecentGifts, latestGift].slice(-12);
 
           if (multRes.acceptingScore) {
             pkMultiplierApplied = multRes.effectiveMultiplier;
@@ -5513,6 +5534,7 @@ export const handler = router({
               gifterMatchCoins: gifterCoinsMap,
               gifterMilestoneAwardedUids: awardedUids,
               latestGift,
+              recentGifts: nextPkRecentGifts,
               updatedAt: now,
             };
             tx.update(pkSessionRef, pkPatch);
@@ -5544,8 +5566,37 @@ export const handler = router({
               });
             }
           } else {
-            tx.update(pkSessionRef, { latestGift, updatedAt: now });
+            tx.update(pkSessionRef, { latestGift, recentGifts: nextPkRecentGifts, updatedAt: now });
           }
+        } else {
+          // Solo live gift broadcast so both host and all solo viewers see the gift animation
+          const nowMs = now.getTime();
+          const soloGiftEvent: Record<string, any> = {
+            id: giftEventRef.id,
+            giftId: resolvedGiftId,
+            senderUid: user.uid,
+            senderName,
+            senderPhoto,
+            recipientUid: hostUid,
+            giftName: resolvedName,
+            comboQuantity: calc.comboQuantity,
+            totalCoins: calc.totalCoins,
+            targetHostName: hostName,
+            imageUrl,
+            animationUrl,
+            animationType,
+            opacity: giftOpacity,
+            volume: giftVolume,
+            createdAtMs: nowMs,
+          };
+          const prevSoloRecent: any[] = Array.isArray(liveData.recentGifts)
+            ? liveData.recentGifts.filter((g: any) => g && g.id && nowMs - Number(g.createdAtMs || 0) < 60_000)
+            : [];
+          tx.update(liveRef, {
+            latestGift: soloGiftEvent,
+            recentGifts: [...prevSoloRecent, soloGiftEvent].slice(-12),
+            updatedAt: now,
+          });
         }
 
         const senderTxRef = db.collection('ppWalletTransactions').doc();
