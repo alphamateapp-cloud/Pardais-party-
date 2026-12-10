@@ -1,11 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { json, error, type RouteContext, type RouteMap } from './httpRouter.ts';
 import {
+  buildLevelBands,
+  buildMilestoneCheckpoints,
   computeLevelProgress,
+  DEFAULT_ELIGIBILITY_RULES,
   DEFAULT_LEVEL_ROWS,
   getLevelConfig,
   LEVEL_SCHEMA_VERSION,
+  MAX_LEVEL,
+  PKR_PER_COIN,
   resolveUserLevel,
+  sanitizeEligibilityRules,
   validateAndSanitizeLevelRows,
 } from './levelEconomy.ts';
 import { dispatchNotification } from './realtimeHub.ts';
@@ -3281,7 +3287,7 @@ export function createSuperAdminRoutes({ verifiedUser, services, databaseId }: D
     'POST /api/super-admin/levels/save': [async (ctx) => {
       try {
         const admin = await requireSuperAdmin(ctx);
-        const body = (ctx.body || {}) as { levels?: any[]; resetToOfficial?: boolean };
+        const body = (ctx.body || {}) as { levels?: any[]; resetToOfficial?: boolean; eligibilityRules?: any };
         const validated = body.resetToOfficial
           ? ({ ok: true as const, rows: DEFAULT_LEVEL_ROWS })
           : validateAndSanitizeLevelRows(body.levels || []);
@@ -3289,14 +3295,30 @@ export function createSuperAdminRoutes({ verifiedUser, services, databaseId }: D
         const { db } = await services();
         const ref = db.collection('ppAdminConfig').doc('levelConfig');
         const snap = await ref.get();
-        const prevVersion = snap.exists ? Number(snap.data()?.version || 1) : 1;
+        const prevData = snap.exists ? snap.data() || {} : {};
+        const prevVersion = Number(prevData.version || 1);
+        const eligibilityRules = body.resetToOfficial
+          ? { ...DEFAULT_ELIGIBILITY_RULES }
+          : body.eligibilityRules !== undefined
+            ? sanitizeEligibilityRules(body.eligibilityRules)
+            : sanitizeEligibilityRules(prevData.eligibilityRules);
+        const bands = buildLevelBands(validated.rows);
+        const milestones = buildMilestoneCheckpoints(validated.rows);
+        const maxRow = validated.rows[100] || DEFAULT_LEVEL_ROWS[100];
         const now = new Date();
         const payload = {
           key: 'levelConfig',
           schemaVersion: LEVEL_SCHEMA_VERSION,
+          maxLevel: MAX_LEVEL,
           coinsPerPkr: 10,
+          pkrPerCoin: PKR_PER_COIN,
           pkrPer100kCoins: 10000,
+          level100TotalCoins: maxRow.cumulativeCoins,
+          level100PkrValue: maxRow.pkrValue,
           version: prevVersion + 1,
+          eligibilityRules,
+          bands,
+          milestones,
           levels: validated.rows,
           updatedBy: String(admin.email || ''),
           updatedAt: now,

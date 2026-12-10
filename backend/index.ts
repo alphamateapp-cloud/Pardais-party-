@@ -7755,12 +7755,19 @@ export const handler = router({
       const earningDiamonds = Math.max(0, Math.floor(Number(profile.earningDiamonds ?? profile.diamondsBalance ?? profile.walletDiamonds ?? 0)));
       const kycStatus = String(profile.kycStatus || (profile.verifiedTag ? 'approved' : 'none'));
       const verifiedTag = Boolean(profile.verifiedTag || kycStatus === 'approved');
-      const [transactionsSnap, withdrawsSnap, notificationsSnap, withdrawConfig] = await Promise.all([
+      const [transactionsSnap, withdrawsSnap, notificationsSnap, withdrawConfig, levelConfig] = await Promise.all([
         db.collection('ppWalletTransactions').where('uid', '==', user.uid).limit(120).get(),
         db.collection('ppWithdrawRequests').where('uid', '==', user.uid).limit(40).get(),
         db.collection('ppUserNotifications').where('uid', '==', user.uid).limit(30).get(),
         getWithdrawConfig(db),
+        getLevelConfig(db),
       ]);
+      const qualifyingSpent = Math.max(
+        0,
+        Math.floor(Number(profile.totalQualifyingCoinsSpent ?? profile.totalCoinsGifted ?? 0)),
+      );
+      const effectiveLevel = resolveUserLevel(profile, 0);
+      const levelProgress = computeLevelProgress(qualifyingSpent, levelConfig.levels, effectiveLevel);
       const allTransactions = transactionsSnap.docs
         .map(d => {
           const x = d.data() || {};
@@ -7836,6 +7843,9 @@ export const handler = router({
       return json({
         coinBalance,
         earningDiamonds,
+        level: levelProgress.level,
+        totalQualifyingCoinsSpent: qualifyingSpent,
+        levelProgress,
         kycStatus,
         verifiedTag,
         minWithdrawDiamonds: withdrawConfig.minWithdrawDiamonds,

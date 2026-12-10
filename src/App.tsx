@@ -1225,6 +1225,17 @@ function App() {
     isMaxLevel: false,
   });
   const [levelTable, setLevelTable] = useState<any[]>(LEVEL_COIN_ROWS);
+  const [levelEligibilityRules, setLevelEligibilityRules] = useState<{
+    refundsQualify: boolean;
+    chargebacksQualify: boolean;
+    adminAddedCoinsQualify: boolean;
+    testCoinsQualify: boolean;
+  }>({
+    refundsQualify: false,
+    chargebacksQualify: false,
+    adminAddedCoinsQualify: false,
+    testCoinsQualify: false,
+  });
   const [myVipLabel, setMyVipLabel] = useState<string>('Member');
   const [dynamicAgencies, setDynamicAgencies] = useState<any[]>([]);
   const [publicAboutApp, setPublicAboutApp] = useState<any>(null);
@@ -1358,6 +1369,12 @@ function App() {
       const nextDiamonds = Number(data.earningDiamonds || 0);
       setSharedCoinBalance(prev => (prev === nextCoins ? prev : nextCoins));
       setSharedDiamondBalance(prev => (prev === nextDiamonds ? prev : nextDiamonds));
+      if (Number.isFinite(Number(data.level)) && Number(data.level) >= 0) {
+        setMyLevel(Number(data.level));
+      }
+      if (data.levelProgress && typeof data.levelProgress === 'object') {
+        setMyLevelProgress(data.levelProgress);
+      }
       if (typeof data.kycStatus === 'string') setKycStatus(data.kycStatus);
       if (typeof data.verifiedTag === 'boolean') setIsVerifiedTag(data.verifiedTag);
       if (typeof data.minWithdrawDiamonds === 'number' && data.minWithdrawDiamonds >= 100) {
@@ -1375,6 +1392,23 @@ function App() {
     } catch (error) {
       console.warn('Shared wallet load unavailable', error);
     }
+  }, []);
+
+  useEffect(() => {
+    const onLevelProgressUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ level?: number; levelProgress?: any; coinBalance?: number }>).detail || {};
+      if (typeof detail.level === 'number' && Number.isFinite(detail.level) && detail.level >= 0) {
+        setMyLevel(detail.level);
+      }
+      if (detail.levelProgress && typeof detail.levelProgress === 'object') {
+        setMyLevelProgress(detail.levelProgress);
+      }
+      if (typeof detail.coinBalance === 'number' && Number.isFinite(detail.coinBalance) && detail.coinBalance >= 0) {
+        setSharedCoinBalance(detail.coinBalance);
+      }
+    };
+    window.addEventListener('pardais:level-progress-updated', onLevelProgressUpdated);
+    return () => window.removeEventListener('pardais:level-progress-updated', onLevelProgressUpdated);
   }, []);
 
   useEffect(() => {
@@ -1691,6 +1725,15 @@ function App() {
             };
           }),
         );
+        if (lvRes.value.data?.eligibilityRules && typeof lvRes.value.data.eligibilityRules === 'object') {
+          const er = lvRes.value.data.eligibilityRules;
+          setLevelEligibilityRules({
+            refundsQualify: Boolean(er.refundsQualify),
+            chargebacksQualify: Boolean(er.chargebacksQualify),
+            adminAddedCoinsQualify: Boolean(er.adminAddedCoinsQualify),
+            testCoinsQualify: Boolean(er.testCoinsQualify),
+          });
+        }
       }
       if (adsRes.status === 'fulfilled' && Array.isArray(adsRes.value.data?.ads)) {
         const nextAds = adsRes.value.data.ads;
@@ -4939,19 +4982,147 @@ function App() {
   const renderLevelBadgeGallery = () => {
     const activeRows = levelTable.length === 101 ? levelTable : LEVEL_COIN_ROWS;
     const maxRow = activeRows[activeRows.length - 1] || LEVEL_COIN_ROWS[100];
+    const maxTotalCoins = Number(maxRow.totalCoins ?? maxRow.cumulativeCoins ?? 100000000);
+    const maxTotalPkr = Number(maxRow.pkrValue ?? Math.round(maxTotalCoins / 10));
     const safeSelected = Math.max(0, Math.min(100, Number(selectedLevel ?? 0)));
+    const selectedRow = activeRows[safeSelected] || LEVEL_COIN_ROWS[safeSelected];
+    const selectedStep = Number(selectedRow?.stepCoins ?? selectedRow?.coins ?? 0);
+    const selectedCum = Number(selectedRow?.totalCoins ?? selectedRow?.cumulativeCoins ?? 0);
+    const selectedPkr = Number(selectedRow?.pkrValue ?? Math.round(selectedCum / 10));
     const nextRow = safeSelected < 100 ? activeRows[safeSelected + 1] : null;
     const spent = Number(myLevelProgress?.totalQualifyingCoinsSpent || 0);
+    const selectedUnlocked = myLevel >= safeSelected || spent >= selectedCum;
+    const coinsNeededForSelected = Math.max(0, selectedCum - spent);
+
+    const bandDefinitions = [
+      { label: '1–10', start: 1, end: 10 },
+      { label: '11–20', start: 11, end: 20 },
+      { label: '21–30', start: 21, end: 30 },
+      { label: '31–50', start: 31, end: 50 },
+      { label: '51–70', start: 51, end: 70 },
+      { label: '71–90', start: 71, end: 90 },
+      { label: '91–100', start: 91, end: 100 },
+    ];
+    const levelBands = bandDefinitions.map((b) => {
+      let totalInBand = 0;
+      for (let lv = b.start; lv <= b.end; lv++) {
+        totalInBand += Number(activeRows[lv]?.stepCoins ?? activeRows[lv]?.coins ?? 0);
+      }
+      const perLevel = Math.round(totalInBand / (b.end - b.start + 1));
+      return {
+        ...b,
+        perLevel,
+        totalInBand,
+        pkrValue: Math.round(totalInBand / 10),
+      };
+    });
+    const milestoneLevels = [10, 20, 30, 50, 70, 90, 100];
+    const milestones = milestoneLevels.map((lv) => {
+      const r = activeRows[lv] || LEVEL_COIN_ROWS[lv];
+      const cum = Number(r?.totalCoins ?? r?.cumulativeCoins ?? 0);
+      return {
+        level: lv,
+        cumulativeCoins: cum,
+        pkrValue: Number(r?.pkrValue ?? Math.round(cum / 10)),
+        reached: myLevel >= lv || spent >= cum,
+      };
+    });
+
     return <div className="level-badge-overlay" onClick={()=>setLevelBadgesOpen(false)}>
       <section className="level-badge-modal" onClick={e=>e.stopPropagation()}>
-        <header><div><span className="eyebrow">PARDAIS PARTY 0–100 LEVEL SYSTEM</span><h2><Medal/> Level Badges &amp; Coin Chart</h2><p>Official Economy: 1,000 Coins = PKR 100 · Only qualifying Live &amp; Party gift spending increases your level</p></div><button onClick={()=>setLevelBadgesOpen(false)} aria-label="Close level badges"><X/></button></header>
-        <div className="level-economy-summary"><span><small>Official Rate</small><b>1,000 Coins = Rs. 100</b></span><span><small>Your Qualifying Spend</small><b>{spent.toLocaleString("en-PK")} Coins</b></span><span><small>Level 100 Target</small><b>Rs. {Number(maxRow.pkrValue || Math.round((maxRow.totalCoins ?? maxRow.cumulativeCoins ?? 0) / 10)).toLocaleString("en-PK")}</b></span></div>
+        <header><div><span className="eyebrow">PARDAIS PARTY · LEVEL &amp; COIN MANAGEMENT</span><h2><Medal/> Level Badges &amp; Coin Chart</h2><p>Official Conversion: 1,000 Coins = Rs. 100 (1 Coin = Rs. 0.10) · Cumulative eligible gifting spend from Level 0 to 100</p></div><button onClick={()=>setLevelBadgesOpen(false)} aria-label="Close level badges"><X/></button></header>
+        <div className="level-economy-summary level-economy-summary-4">
+          <span><small>Maximum Level</small><b>Level 100</b><em>0 → 100</em></span>
+          <span><small>Level 100 Total</small><b>{maxTotalCoins.toLocaleString("en-PK")} Coins</b><em>Rs. {maxTotalPkr.toLocaleString("en-PK")} (1 Crore)</em></span>
+          <span><small>Coin Conversion</small><b>1,000 Coins = Rs. 100</b><em>1 Coin = Rs. 0.10</em></span>
+          <span><small>Your Eligible Spend</small><b>{spent.toLocaleString("en-PK")} Coins</b><em>Level {myLevel} · {myLevel < 100 ? `${Number(myLevelProgress?.progressPct || 0)}%` : 'MAX'}</em></span>
+        </div>
+
+        <div className="selected-level-detail">
+          <div className="selected-level-art"><LevelBadge level={safeSelected} large/></div>
+          <div className="selected-level-copy">
+            <span className="eyebrow">SELECTED LEVEL · {selectedUnlocked ? 'UNLOCKED' : 'LOCKED'}</span>
+            <h3>Level {safeSelected} · {getLevelTier(safeSelected).tier}</h3>
+            <strong>
+              {safeSelected === 0
+                ? 'Starting Level (0 Coins)'
+                : `Coins to reach Lv.${safeSelected}: ${selectedStep.toLocaleString("en-PK")} Coins`}
+            </strong>
+            <p>
+              Cumulative: <b>{selectedCum.toLocaleString("en-PK")} Coins</b> · Equivalent: <b>Rs. {selectedPkr.toLocaleString("en-PK")}</b>
+            </p>
+            <small>
+              {selectedUnlocked
+                ? nextRow
+                  ? `Next level (Lv.${safeSelected + 1}): +${Number(nextRow.stepCoins ?? nextRow.coins ?? 0).toLocaleString("en-PK")} Coins · Cumulative ${Number(nextRow.totalCoins ?? nextRow.cumulativeCoins ?? 0).toLocaleString("en-PK")} Coins`
+                  : 'Maximum Level 100 Mythic badge unlocked!'
+                : `${coinsNeededForSelected.toLocaleString("en-PK")} more qualifying gift Coins needed from your current spend`}
+            </small>
+          </div>
+        </div>
+
+        <h3 className="level-gallery-subtitle">Level Bands (Official Coin Tiers)</h3>
+        <div className="level-bands-table">
+          <div className="level-band-row level-band-head"><b>Levels</b><b>Coins / Level</b><b>Total in Band</b><b>PKR Value</b></div>
+          {levelBands.map((band) => (
+            <button
+              key={band.label}
+              type="button"
+              className={"level-band-row " + (safeSelected >= band.start && safeSelected <= band.end ? "active-band" : "")}
+              onClick={() => setSelectedLevel(band.end)}
+            >
+              <strong>{band.label}</strong>
+              <span>{band.perLevel.toLocaleString("en-PK")}</span>
+              <span>{band.totalInBand.toLocaleString("en-PK")}</span>
+              <em>Rs. {band.pkrValue.toLocaleString("en-PK")}</em>
+            </button>
+          ))}
+        </div>
+
+        <h3 className="level-gallery-subtitle">Milestone Checkpoints</h3>
+        <div className="level-milestones-grid">
+          {milestones.map((m) => (
+            <button
+              key={m.level}
+              type="button"
+              className={"level-milestone-card " + (m.reached ? "reached " : "") + (safeSelected === m.level ? "selected" : "")}
+              onClick={() => setSelectedLevel(m.level)}
+            >
+              <span className="milestone-lv">Lv.{m.level}</span>
+              <b>{m.cumulativeCoins.toLocaleString("en-PK")}</b>
+              <small>Rs. {m.pkrValue.toLocaleString("en-PK")}</small>
+            </button>
+          ))}
+        </div>
+
         <h3 className="level-gallery-subtitle">All Level Badges (Level 0 to 100)</h3>
-        <div className="level-badge-grid">{Array.from({length:101},(_,level)=><button type="button" className={"level-badge-card "+getLevelTier(level).tone+(safeSelected===level?" selected-level-badge":"")} key={level} onClick={()=>setSelectedLevel(level)}><LevelBadge level={level}/><strong>{getLevelTier(level).tier}</strong><small>{getLevelTier(level).label}</small><em>Level {level}</em></button>)}</div>
-        <div className="selected-level-detail"><div className="selected-level-art"><LevelBadge level={safeSelected} large/></div><div className="selected-level-copy"><span className="eyebrow">SELECTED LEVEL BADGE</span><h3>Level {safeSelected} · {getLevelTier(safeSelected).tier}</h3>{nextRow?<><p>Next level: Level {safeSelected+1}</p><strong>{Number(nextRow.stepCoins ?? nextRow.coins ?? 0).toLocaleString("en-PK")} Coins step</strong><small>Cumulative: {Number(nextRow.totalCoins ?? nextRow.cumulativeCoins ?? 0).toLocaleString("en-PK")} Coins · Rs. {Number(nextRow.pkrValue ?? Math.round((nextRow.totalCoins ?? nextRow.cumulativeCoins ?? 0) / 10)).toLocaleString("en-PK")}</small></>:<><p>Maximum level reached</p><strong>Level 100 Mythic badge unlocked</strong></>}</div></div>
-        <h3 className="level-gallery-subtitle">Complete 0–100 Level &amp; Coin Chart</h3>
-        <div className="level-coin-table"><div className="level-coin-row level-coin-head"><b>Badge / Level</b><b>Step Coins</b><b>Cumulative</b><b>PKR Value</b></div>{activeRows.map((row:any)=>{const cum = Number(row.totalCoins ?? row.cumulativeCoins ?? 0); return <button type="button" className={"level-coin-row "+(row.level===safeSelected?"selected-coin-level":"")} key={row.level} onClick={()=>setSelectedLevel(row.level)}><span className="level-table-badge"><LevelBadge level={row.level}/><b>{row.level}</b></span><span>{Number(row.stepCoins ?? row.coins ?? 0).toLocaleString("en-PK")}</span><span>{cum.toLocaleString("en-PK")}</span><strong>Rs. {Number(row.pkrValue ?? Math.round(cum / 10)).toLocaleString("en-PK")}</strong></button>;})}</div>
-        <p className="level-badge-note">Every new user starts at Level 0 (0 Coins). Official rate: 1,000 Coins = PKR 100 (Level 100 = 100,000,000 Coins / Rs. 10,000,000). Only qualifying Live &amp; Party gift spending advances your level.</p>
+        <div className="level-badge-grid">{Array.from({length:101},(_,level)=><button type="button" className={"level-badge-card "+getLevelTier(level).tone+(safeSelected===level?" selected-level-badge":"")+(myLevel===level?" current-user-badge":"")} key={level} onClick={()=>setSelectedLevel(level)}><LevelBadge level={level}/><strong>{getLevelTier(level).tier}</strong><small>{getLevelTier(level).label}</small><em>Level {level}</em></button>)}</div>
+
+        <h3 className="level-gallery-subtitle">Complete 0–100 Level &amp; Coin Table</h3>
+        <div className="level-coin-table">
+          <div className="level-coin-row level-coin-head"><b>Level</b><b>Coins to reach</b><b>Cumulative</b><b>PKR</b></div>
+          {activeRows.map((row:any)=>{
+            const cum = Number(row.totalCoins ?? row.cumulativeCoins ?? 0);
+            const step = Number(row.stepCoins ?? row.coins ?? 0);
+            const isCurr = row.level === myLevel;
+            return <button type="button" className={"level-coin-row "+(row.level===safeSelected?"selected-coin-level ":"")+(isCurr?"current-user-level":"")} key={row.level} onClick={()=>setSelectedLevel(row.level)}>
+              <span className="level-table-badge"><LevelBadge level={row.level}/><b>Lv.{row.level}{isCurr ? ' · You' : ''}</b></span>
+              <span>{row.level === 0 ? '—' : step.toLocaleString("en-PK")}</span>
+              <span>{cum.toLocaleString("en-PK")}</span>
+              <strong>Rs. {Number(row.pkrValue ?? Math.round(cum / 10)).toLocaleString("en-PK")}</strong>
+            </button>;
+          })}
+        </div>
+
+        <div className="level-rules-card">
+          <b>Coin Conversion &amp; Implementation Rules</b>
+          <ul>
+            <li>1,000 Coins = Rs. 100 (1 Coin = Rs. 0.10).</li>
+            <li>Level progress is cumulative: each level requirement is added to eligible lifetime coins used for gifting in Live, PK &amp; Party rooms.</li>
+            <li>Coins to reach is the additional amount needed for that level; cumulative coins are measured from Level 0.</li>
+            <li>Calculated from eligible gifting transactions, not current wallet balance. Refunds ({levelEligibilityRules.refundsQualify ? 'qualify' : 'excluded'}), chargebacks ({levelEligibilityRules.chargebacksQualify ? 'qualify' : 'excluded'}), admin-added coins ({levelEligibilityRules.adminAddedCoinsQualify ? 'qualify' : 'excluded'}), and test coins ({levelEligibilityRules.testCoinsQualify ? 'qualify' : 'excluded'}) are governed by official rules.</li>
+          </ul>
+        </div>
       </section>
     </div>;
   };

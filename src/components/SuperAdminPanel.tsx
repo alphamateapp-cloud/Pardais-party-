@@ -159,6 +159,12 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
   const [levelRows, setLevelRows] = useState<any[]>([]);
   const [levelRange, setLevelRange] = useState<'0-25' | '26-50' | '51-75' | '76-100'>('0-25');
   const [levelsSaving, setLevelsSaving] = useState(false);
+  const [levelEligibilityRules, setLevelEligibilityRules] = useState({
+    refundsQualify: false,
+    chargebacksQualify: false,
+    adminAddedCoinsQualify: false,
+    testCoinsQualify: false,
+  });
 
   // Ads Manager
   const [adsList, setAdsList] = useState<any[]>([]);
@@ -328,6 +334,14 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
         } else if (targetTab === 'levels') {
           const res = await adminPost('/api/super-admin/levels/get');
           setLevelRows(Array.isArray(res.data?.levels) ? res.data.levels : []);
+          if (res.data?.eligibilityRules && typeof res.data.eligibilityRules === 'object') {
+            setLevelEligibilityRules({
+              refundsQualify: Boolean(res.data.eligibilityRules.refundsQualify),
+              chargebacksQualify: Boolean(res.data.eligibilityRules.chargebacksQualify),
+              adminAddedCoinsQualify: Boolean(res.data.eligibilityRules.adminAddedCoinsQualify),
+              testCoinsQualify: Boolean(res.data.eligibilityRules.testCoinsQualify),
+            });
+          }
         } else if (targetTab === 'ads') {
           const res = await adminPost('/api/super-admin/ads/list');
           setAdsList(Array.isArray(res.data?.ads) ? res.data.ads : []);
@@ -1369,48 +1383,136 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
           )}
 
           {/* ==================== 2B. 0–100 LEVEL ECONOMY MANAGER ==================== */}
-          {tab === 'levels' && (
-            <div className="pp-sa-section">
-              <div className="pp-sa-card">
-                <div className="pp-sa-card-head">
-                  <h4><Medal size={15} /> 0–100 Level Spending Economy</h4>
-                  <span>1,000 Coins = PKR 100 · Lv.100 = 100M Coins</span>
-                </div>
-                <p className="pp-sa-helper-copy">
-                  Every new user starts at Level 0 (0 Coins). Only qualifying Live &amp; Party gift spending advances levels up to Level 100 (100,000,000 Coins = PKR 10,000,000). Admin credits, free wallet bonuses, and daily check-ins never alter level progress.
-                </p>
-                <div className="pp-sa-filter-row">
-                  {(['0-25', '26-50', '51-75', '76-100'] as const).map((r) => (
-                    <button
-                      key={r}
-                      type="button"
-                      className={levelRange === r ? 'active' : ''}
-                      onClick={() => setLevelRange(r)}
-                    >
-                      Levels {r}
-                    </button>
-                  ))}
-                </div>
+          {tab === 'levels' && (() => {
+            let runningAll = 0;
+            const computedAll = levelRows.map((row: any, idx: number) => {
+              const lvl = Number(row.level ?? idx);
+              const step = lvl === 0 ? 0 : Math.max(100, Math.floor(Number(row.stepCoins || 0)));
+              runningAll += step;
+              return { ...row, level: lvl, stepCoins: step, totalCoins: runningAll, pkrValue: Math.round(runningAll / 10) };
+            });
+            const lv100Row = computedAll[100];
+            const bandRanges = [
+              { label: '1–10', start: 1, end: 10 },
+              { label: '11–20', start: 11, end: 20 },
+              { label: '21–30', start: 21, end: 30 },
+              { label: '31–50', start: 31, end: 50 },
+              { label: '51–70', start: 51, end: 70 },
+              { label: '71–90', start: 71, end: 90 },
+              { label: '91–100', start: 91, end: 100 },
+            ];
+            const bandSummaries = bandRanges.map((b) => {
+              let bandTotal = 0;
+              for (let lv = b.start; lv <= b.end; lv++) {
+                bandTotal += Number(computedAll[lv]?.stepCoins || 0);
+              }
+              return {
+                ...b,
+                perLevel: Math.round(bandTotal / (b.end - b.start + 1)),
+                bandTotal,
+                pkrValue: Math.round(bandTotal / 10),
+              };
+            });
+            const milestoneLevels = [10, 20, 30, 50, 70, 90, 100];
+            const [startStr, endStr] = levelRange.split('-');
+            const start = Number(startStr);
+            const end = Number(endStr);
 
-                <div className="pp-sa-level-table">
-                  <div className="pp-sa-level-row is-head">
-                    <b>Lvl</b>
-                    <b>Step Coins</b>
-                    <b>Total Coins</b>
-                    <b>PKR Value</b>
+            return (
+              <div className="pp-sa-section">
+                <div className="pp-sa-card">
+                  <div className="pp-sa-card-head">
+                    <h4><Medal size={15} /> 0–100 Level Spending Economy</h4>
+                    <span>1,000 Coins = Rs. 100 · Lv.100 = {Number(lv100Row?.totalCoins || 100000000).toLocaleString()} Coins</span>
                   </div>
-                  {(() => {
-                    const [startStr, endStr] = levelRange.split('-');
-                    const start = Number(startStr);
-                    const end = Number(endStr);
-                    let running = 0;
-                    const computed = levelRows.map((row: any, idx: number) => {
-                      const lvl = Number(row.level ?? idx);
-                      const step = lvl === 0 ? 0 : Math.max(100, Math.floor(Number(row.stepCoins || 0)));
-                      running += step;
-                      return { ...row, level: lvl, stepCoins: step, totalCoins: running, pkrValue: Math.round(running / 10) };
-                    });
-                    return computed
+                  <p className="pp-sa-helper-copy">
+                    Official Chart: 1,000 Coins = Rs. 100 (1 Coin = Rs. 0.10) · Max Level 100 = {Number(lv100Row?.totalCoins || 100000000).toLocaleString()} Coins (Rs. {Number(lv100Row?.pkrValue || 10000000).toLocaleString()}). Progress is calculated from eligible cumulative lifetime gifting spend starting at Level 0, never from wallet balance.
+                  </p>
+
+                  {/* Official Level Bands Summary */}
+                  <div className="pp-sa-level-table" style={{ marginBottom: 12 }}>
+                    <div className="pp-sa-level-row is-head">
+                      <b>Band</b>
+                      <b>Coins/Lvl</b>
+                      <b>Band Total</b>
+                      <b>PKR Value</b>
+                    </div>
+                    {bandSummaries.map((b) => (
+                      <div key={b.label} className="pp-sa-level-row">
+                        <strong>{b.label}</strong>
+                        <span>{b.perLevel.toLocaleString()}</span>
+                        <span>{b.bandTotal.toLocaleString()}</span>
+                        <em>Rs. {b.pkrValue.toLocaleString()}</em>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Milestone Checkpoints */}
+                  <div className="pp-sa-kpi-grid" style={{ marginBottom: 12 }}>
+                    {milestoneLevels.map((lv) => {
+                      const row = computedAll[lv];
+                      return (
+                        <div key={lv} className="pp-sa-kpi-card">
+                          <span>Level {lv} Checkpoint</span>
+                          <strong>{Number(row?.totalCoins || 0).toLocaleString()} Coins</strong>
+                          <small>Rs. {Number(row?.pkrValue || 0).toLocaleString()}</small>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Eligibility Policy Rules */}
+                  <div className="pp-sa-subcard" style={{ marginBottom: 12 }}>
+                    <strong style={{ display: 'block', fontSize: 12, marginBottom: 6 }}>
+                      Coin Eligibility Policy (Wallet Balance Always Excluded)
+                    </strong>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 8 }}>
+                      {(
+                        [
+                          ['refundsQualify', 'Refunded coins qualify'],
+                          ['chargebacksQualify', 'Chargeback coins qualify'],
+                          ['adminAddedCoinsQualify', 'Admin-added coins qualify'],
+                          ['testCoinsQualify', 'Test coins qualify'],
+                        ] as const
+                      ).map(([key, label]) => (
+                        <label
+                          key={key}
+                          style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={Boolean(levelEligibilityRules[key])}
+                            onChange={(e) =>
+                              setLevelEligibilityRules((prev) => ({ ...prev, [key]: e.target.checked }))
+                            }
+                          />
+                          <span>{label}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="pp-sa-filter-row">
+                    {(['0-25', '26-50', '51-75', '76-100'] as const).map((r) => (
+                      <button
+                        key={r}
+                        type="button"
+                        className={levelRange === r ? 'active' : ''}
+                        onClick={() => setLevelRange(r)}
+                      >
+                        Levels {r}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="pp-sa-level-table">
+                    <div className="pp-sa-level-row is-head">
+                      <b>Lvl</b>
+                      <b>Coins to Reach</b>
+                      <b>Cumulative</b>
+                      <b>PKR Value</b>
+                    </div>
+                    {computedAll
                       .filter((r: any) => r.level >= start && r.level <= end)
                       .map((r: any) => (
                         <div key={r.level} className="pp-sa-level-row">
@@ -1432,55 +1534,74 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
                           <span>{r.totalCoins.toLocaleString()}</span>
                           <em>Rs. {r.pkrValue.toLocaleString()}</em>
                         </div>
-                      ));
-                  })()}
-                </div>
+                      ))}
+                  </div>
 
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
-                  <button
-                    type="button"
-                    className="pp-sa-btn is-primary"
-                    disabled={levelsSaving || !levelRows.length}
-                    onClick={async () => {
-                      setLevelsSaving(true);
-                      try {
-                        const res = await adminPost('/api/super-admin/levels/save', { levels: levelRows });
-                        if (Array.isArray(res.data?.levels)) setLevelRows(res.data.levels);
-                        notify('0–100 Level thresholds saved & synced across the app!');
-                        onConfigUpdated?.();
-                      } catch (e) {
-                        notify(e instanceof Error ? e.message : 'Could not save level thresholds.');
-                      } finally {
-                        setLevelsSaving(false);
-                      }
-                    }}
-                  >
-                    <Save size={14} /> {levelsSaving ? 'Saving 0–100 Level Config…' : 'Save 0–100 Level Thresholds'}
-                  </button>
-                  <button
-                    type="button"
-                    className="pp-sa-btn"
-                    disabled={levelsSaving}
-                    onClick={async () => {
-                      setLevelsSaving(true);
-                      try {
-                        const res = await adminPost('/api/super-admin/levels/save', { resetToOfficial: true });
-                        if (Array.isArray(res.data?.levels)) setLevelRows(res.data.levels);
-                        notify('Official 0–100 Level Chart (Lv.0 = 0, Lv.100 = 100M Coins) applied & synced!');
-                        onConfigUpdated?.();
-                      } catch (e) {
-                        notify(e instanceof Error ? e.message : 'Could not reset level chart.');
-                      } finally {
-                        setLevelsSaving(false);
-                      }
-                    }}
-                  >
-                    Load Official 0–100 Chart
-                  </button>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
+                    <button
+                      type="button"
+                      className="pp-sa-btn is-primary"
+                      disabled={levelsSaving || !levelRows.length}
+                      onClick={async () => {
+                        setLevelsSaving(true);
+                        try {
+                          const res = await adminPost('/api/super-admin/levels/save', {
+                            levels: levelRows,
+                            eligibilityRules: levelEligibilityRules,
+                          });
+                          if (Array.isArray(res.data?.levels)) setLevelRows(res.data.levels);
+                          if (res.data?.eligibilityRules) {
+                            setLevelEligibilityRules({
+                              refundsQualify: Boolean(res.data.eligibilityRules.refundsQualify),
+                              chargebacksQualify: Boolean(res.data.eligibilityRules.chargebacksQualify),
+                              adminAddedCoinsQualify: Boolean(res.data.eligibilityRules.adminAddedCoinsQualify),
+                              testCoinsQualify: Boolean(res.data.eligibilityRules.testCoinsQualify),
+                            });
+                          }
+                          notify('0–100 Level thresholds & eligibility rules saved and synced across the app!');
+                          onConfigUpdated?.();
+                        } catch (e) {
+                          notify(e instanceof Error ? e.message : 'Could not save level thresholds.');
+                        } finally {
+                          setLevelsSaving(false);
+                        }
+                      }}
+                    >
+                      <Save size={14} /> {levelsSaving ? 'Saving 0–100 Level Config…' : 'Save 0–100 Level Thresholds'}
+                    </button>
+                    <button
+                      type="button"
+                      className="pp-sa-btn"
+                      disabled={levelsSaving}
+                      onClick={async () => {
+                        setLevelsSaving(true);
+                        try {
+                          const res = await adminPost('/api/super-admin/levels/save', { resetToOfficial: true });
+                          if (Array.isArray(res.data?.levels)) setLevelRows(res.data.levels);
+                          if (res.data?.eligibilityRules) {
+                            setLevelEligibilityRules({
+                              refundsQualify: Boolean(res.data.eligibilityRules.refundsQualify),
+                              chargebacksQualify: Boolean(res.data.eligibilityRules.chargebacksQualify),
+                              adminAddedCoinsQualify: Boolean(res.data.eligibilityRules.adminAddedCoinsQualify),
+                              testCoinsQualify: Boolean(res.data.eligibilityRules.testCoinsQualify),
+                            });
+                          }
+                          notify('Official 0–100 Level Chart (Lv.0 = 0, Lv.100 = 100M Coins) applied & synced!');
+                          onConfigUpdated?.();
+                        } catch (e) {
+                          notify(e instanceof Error ? e.message : 'Could not reset level chart.');
+                        } finally {
+                          setLevelsSaving(false);
+                        }
+                      }}
+                    >
+                      Load Official 0–100 Chart
+                    </button>
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* ==================== 2C. PERSISTENT ADS MANAGER ==================== */}
           {tab === 'ads' && (
