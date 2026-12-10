@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Ban,
   Building2,
   Check,
+  ChevronRight,
   Coins,
   Crown,
   Diamond,
@@ -16,6 +17,7 @@ import {
   Lock,
   Medal,
   Megaphone,
+  Menu,
   Pencil,
   Plus,
   Radio,
@@ -47,12 +49,16 @@ import { isSuperAdminEmail } from '../lib/superAdmin';
 import GiftManagementStudio from './GiftManagementStudio';
 import EntryEffectStudio, { type AdminEntryEffectRecord } from './EntryEffectStudio';
 import FunnySoundStudio from './FunnySoundStudio';
+import CoinPaymentsStudio from './CoinPaymentsStudio';
+import AgencyCenterStudio from './AgencyCenterStudio';
+import { PullToRefresh, dispatchPullRefreshEvent } from './PullToRefresh';
 import type { FunnySoundRecord } from '../lib/funnySoundPlayer';
 import { COUNTRY_OPTIONS, LANGUAGE_OPTIONS, countryCodeToFlag } from '../lib/localeCatalog';
 
 type AdminTab =
   | 'dashboard'
   | 'finance'
+  | 'coin_payments'
   | 'users'
   | 'live_party'
   | 'pk_battles'
@@ -79,6 +85,7 @@ type Props = {
 const TABS: { id: AdminTab; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'finance', label: 'Finance', icon: TrendingUp },
+  { id: 'coin_payments', label: 'Coins & Billing', icon: Coins },
   { id: 'users', label: 'Users', icon: Users },
   { id: 'levels', label: 'Levels', icon: Medal },
   { id: 'ads', label: 'Ads', icon: Megaphone },
@@ -102,9 +109,19 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
   const authorized = isSuperAdminEmail(currentUser?.email);
 
   const [tab, setTab] = useState<AdminTab>('dashboard');
+  const [menuOpen, setMenuOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [busyKey, setBusyKey] = useState('');
+  const saBodyRef = useRef<HTMLDivElement | null>(null);
+  const activeTabMeta = TABS.find((item) => item.id === tab) || TABS[0];
+  const ActiveTabIcon = activeTabMeta.icon;
+
+  const selectAdminTab = useCallback((nextTab: AdminTab) => {
+    setTab(nextTab);
+    setMenuOpen(false);
+    saBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
 
   // Dashboard
   const [stats, setStats] = useState<any>(null);
@@ -187,9 +204,7 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
   const [storeItems, setStoreItems] = useState<any[]>([]);
   const [newStore, setNewStore] = useState({ name: '', category: 'VIP Frames', coins: '25000', badge: 'VIP', description: '' });
 
-  // Agencies
-  const [agencies, setAgencies] = useState<any[]>([]);
-  const [newAgency, setNewAgency] = useState({ name: '', code: '', initials: '', type: 'Coin Seller', whatsapp: '' });
+  // Agencies are managed live inside AgencyCenterStudio
 
   // Gifts, Entry Effects & Funny Sounds
   const [gifts, setGifts] = useState<any[]>([]);
@@ -349,9 +364,8 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
         } else if (targetTab === 'store') {
           const res = await adminPost('/api/super-admin/store/list');
           setStoreItems(Array.isArray(res.data?.items) ? res.data.items : []);
-        } else if (targetTab === 'agencies') {
-          const res = await adminPost('/api/super-admin/agencies/list');
-          setAgencies(Array.isArray(res.data?.agencies) ? res.data.agencies : []);
+        } else if (targetTab === 'agencies' || targetTab === 'coin_payments') {
+          dispatchPullRefreshEvent('super-admin');
         } else if (targetTab === 'gifts') {
           const res = await adminPost('/api/super-admin/gifts/list');
           const list = Array.isArray(res.data?.gifts) ? res.data.gifts : [];
@@ -507,12 +521,21 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
       <section className="pp-sa-shell" onClick={(e) => e.stopPropagation()}>
         <header className="pp-sa-header">
           <div className="pp-sa-brand">
-            <span className="pp-sa-crown">
-              <Crown size={18} />
-            </span>
-            <div>
-              <span className="pp-sa-eyebrow">PARDAIS PARTY · MASTER CONTROL</span>
-              <h2>Super Admin Console</h2>
+            <button
+              type="button"
+              className="pp-sa-menu-btn"
+              aria-label="Open Super Admin Menu"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((prev) => !prev)}
+            >
+              <Menu size={20} />
+            </button>
+            <div className="pp-sa-title-block">
+              <span className="pp-sa-eyebrow">SUPER ADMIN · MASTER CONTROL</span>
+              <h2 className="pp-sa-active-title">
+                <ActiveTabIcon size={16} />
+                <span>{activeTabMeta.label}</span>
+              </h2>
               <small>{currentUser?.email}</small>
             </div>
           </div>
@@ -537,21 +560,67 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
           </div>
         </header>
 
-        <nav className="pp-sa-tabs" aria-label="Super Admin Sections">
-          {TABS.map(({ id, label, icon: Icon }) => (
-            <button
-              type="button"
-              key={id}
-              className={tab === id ? 'active' : ''}
-              onClick={() => setTab(id)}
+        {menuOpen && (
+          <div
+            className="pp-sa-drawer-backdrop"
+            onClick={() => setMenuOpen(false)}
+          >
+            <aside
+              className="pp-sa-drawer"
+              aria-label="Super Admin Navigation Menu"
+              onClick={(e) => e.stopPropagation()}
             >
-              <Icon size={14} />
-              <span>{label}</span>
-            </button>
-          ))}
-        </nav>
+              <div className="pp-sa-drawer-header">
+                <div className="pp-sa-drawer-brand">
+                  <span className="pp-sa-crown">
+                    <Crown size={17} />
+                  </span>
+                  <div>
+                    <strong>Super Admin Menu</strong>
+                    <small>{TABS.length} Control Sections</small>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="pp-sa-drawer-close"
+                  aria-label="Close menu"
+                  onClick={() => setMenuOpen(false)}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <nav className="pp-sa-drawer-list" aria-label="Super Admin Sections">
+                {TABS.map(({ id, label, icon: Icon }) => {
+                  const isActive = tab === id;
+                  return (
+                    <button
+                      type="button"
+                      key={id}
+                      className={`pp-sa-drawer-item ${isActive ? 'active' : ''}`}
+                      onClick={() => selectAdminTab(id)}
+                    >
+                      <span className="pp-sa-drawer-item-left">
+                        <Icon size={17} />
+                        <span>{label}</span>
+                      </span>
+                      <ChevronRight size={15} className="pp-sa-drawer-chevron" />
+                    </button>
+                  );
+                })}
+              </nav>
+            </aside>
+          </div>
+        )}
 
-        <div className="pp-sa-body">
+        <div className="pp-sa-body" ref={saBodyRef}>
+          <PullToRefresh
+            targetRef={saBodyRef}
+            source="super-admin"
+            topOffset={76}
+            onRefresh={async () => {
+              await loadTab(tab);
+            }}
+          />
           {loadError && (
             <div className="pp-sa-error-banner" role="alert">
               <span>{loadError}</span>
@@ -1892,82 +1961,11 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
 
           {/* ==================== 6. AGENCY MANAGEMENT ==================== */}
           {tab === 'agencies' && (
-            <div className="pp-sa-section">
-              <form
-                className="pp-sa-card pp-sa-form"
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  if (!newAgency.name.trim()) return;
-                  await adminPost('/api/super-admin/agencies/save', { ...newAgency, status: 'ACTIVE', active: true });
-                  setNewAgency({ name: '', code: '', initials: '', type: 'Coin Seller', whatsapp: '' });
-                  notify('Official agency added & synced to Home!');
-                  onConfigUpdated?.();
-                  void loadTab('agencies');
-                }}
-              >
-                <h4><Plus size={14} /> Add Official Agency</h4>
-                <input
-                  className="pp-sa-input"
-                  value={newAgency.name}
-                  onChange={(e) => setNewAgency({ ...newAgency, name: e.target.value })}
-                  placeholder="Agency Name"
-                  required
-                />
-                <div className="pp-sa-btn-grid">
-                  <input
-                    className="pp-sa-input"
-                    value={newAgency.code}
-                    onChange={(e) => setNewAgency({ ...newAgency, code: e.target.value.toUpperCase() })}
-                    placeholder="Agency ID (e.g. PP-AG1099)"
-                  />
-                  <input
-                    className="pp-sa-input"
-                    value={newAgency.whatsapp}
-                    onChange={(e) => setNewAgency({ ...newAgency, whatsapp: e.target.value })}
-                    placeholder="WhatsApp (+92...)"
-                  />
-                </div>
-                <button type="submit" className="pp-sa-btn is-primary">Save Official Agency</button>
-              </form>
-
-              <div className="pp-sa-list">
-                {agencies.map((ag) => (
-                  <div key={ag.id} className="pp-sa-item-row">
-                    <div>
-                      <b>{ag.name}</b>
-                      <small>#{ag.code || ag.id} · {ag.type || 'Coin Seller'} · {ag.status}</small>
-                    </div>
-                    <div className="pp-sa-row-actions">
-                      <button
-                        type="button"
-                        className="pp-sa-mini-btn"
-                        onClick={async () => {
-                          const nextStatus = ag.status === 'ACTIVE' ? 'PAUSED' : 'ACTIVE';
-                          await adminPost('/api/super-admin/agencies/save', { ...ag, status: nextStatus, active: nextStatus === 'ACTIVE' });
-                          notify(`Agency ${nextStatus}.`);
-                          onConfigUpdated?.();
-                          void loadTab('agencies');
-                        }}
-                      >
-                        {ag.status === 'ACTIVE' ? 'Pause' : 'Activate'}
-                      </button>
-                      <button
-                        type="button"
-                        className="pp-sa-mini-btn is-danger"
-                        onClick={async () => {
-                          await adminPost('/api/super-admin/agencies/delete', { id: ag.id });
-                          notify('Agency deleted.');
-                          onConfigUpdated?.();
-                          void loadTab('agencies');
-                        }}
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
+            <AgencyCenterStudio
+              adminPost={adminPost}
+              notify={notify}
+              onConfigUpdated={onConfigUpdated}
+            />
           )}
 
           {/* ==================== 7. GIFT MANAGEMENT ==================== */}
@@ -3132,6 +3130,10 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
                 )}
               </div>
             </div>
+          )}
+
+          {tab === 'coin_payments' && (
+            <CoinPaymentsStudio notify={notify} />
           )}
         </div>
       </section>

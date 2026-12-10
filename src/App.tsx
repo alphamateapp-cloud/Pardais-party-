@@ -60,6 +60,9 @@ import {
 } from './lib/pipManager';
 import LiveMiniPlayerDock from './components/LiveMiniPlayerDock';
 import GlobalKeyboardDock from './components/GlobalKeyboardDock';
+import CoinStoreSection from './components/CoinStoreSection';
+import { PullToRefresh } from './components/PullToRefresh';
+import { isPlayStoreAndroidApp } from './lib/playBilling';
 import {
   Home,
   Radio,
@@ -153,14 +156,6 @@ function getProfileShareUrl(username: string): string {
   return `${origin}/u/${encodeURIComponent(username || 'member')}`;
 }
 
-const OFFICIAL_AGENCIES = [
-  { name: 'Pardais Party Official Agency', id: 'PP-AG1024', initials: 'PP', status: 'ACTIVE' },
-  { name: 'Royal Star Coin Agency', id: 'PP-AG1025', initials: 'RS', status: 'ACTIVE' },
-  { name: 'Elite Coins Agency', id: 'PP-AG1026', initials: 'EC', status: 'ACTIVE' },
-  { name: 'Global Top-up Agency', id: 'PP-AG1027', initials: 'GT', status: 'ACTIVE' },
-  { name: 'Diamond Club Agency', id: 'PP-AG1028', initials: 'DC', status: 'ACTIVE' },
-];
-
 const WALLET_COIN_PACKAGES = [
   { id: 'pkg_5000', coins: '5,000', rawCoins: 5000, price: 'Rs. 500' },
   { id: 'pkg_10000', coins: '10,000', rawCoins: 10000, price: 'Rs. 1,000' },
@@ -168,13 +163,6 @@ const WALLET_COIN_PACKAGES = [
   { id: 'pkg_50000', coins: '50,000', rawCoins: 50000, price: 'Rs. 5,000' },
   { id: 'pkg_100000', coins: '100,000', rawCoins: 100000, price: 'Rs. 10,000' },
   { id: 'pkg_250000', coins: '250,000', rawCoins: 250000, price: 'Rs. 25,000' },
-];
-
-const WALLET_OFFLINE_AGENCIES = [
-  { name: 'Pardais Party Official Agency', code: 'PP-AG1024', initials: 'PP' },
-  { name: 'Royal Star Coin Agency', code: 'PP-AG1025', initials: 'RS' },
-  { name: 'Elite Coins Agency', code: 'PP-AG1026', initials: 'EC' },
-  { name: 'Global Top-up Agency', code: 'PP-AG1027', initials: 'GT' },
 ];
 
 const LEVEL_TIERS = [
@@ -418,62 +406,139 @@ function AchievementVault({
   );
 }
 
-function AgencyCenter({ onClose }: { onClose: () => void }) {
-  const [tab, setTab] = useState<'Coin Seller' | 'Host Agency'>('Coin Seller');
+function AgencyCenter({ onClose, notify }: { onClose: () => void; notify?: (msg: string) => void }) {
+  const [tab, setTab] = useState<'Coin Seller' | 'Host Agency' | 'Apply'>('Coin Seller');
   const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [releaseNote, setReleaseNote] = useState('');
+  const [applyForm, setApplyForm] = useState({
+    category: 'coin_agency' as 'coin_agency' | 'host_agency',
+    agencyName: '',
+    whatsapp: '',
+    country: 'PK',
+    experienceNote: '',
+  });
   const [data, setData] = useState<{
     myAgency: any;
+    myHostAgency: any;
+    agencyReleaseRequested: boolean;
     agencyCoinBalance: number;
     hostEarningsDiamonds: number;
     rosterHosts: any[];
     transfers: any[];
+    myRequests: any[];
     officialAgencies: any[];
   }>({
     myAgency: null,
+    myHostAgency: null,
+    agencyReleaseRequested: false,
     agencyCoinBalance: 0,
     hostEarningsDiamonds: 0,
     rosterHosts: [],
     transfers: [],
+    myRequests: [],
     officialAgencies: [],
   });
 
-  useEffect(() => {
-    let alive = true;
-    const loadAgency = async () => {
-      setLoading(true);
-      try {
-        if (!auth.currentUser) {
-          const pub = await api.get('/api/app/public-config');
-          if (!alive) return;
-          setData((prev) => ({
-            ...prev,
-            officialAgencies: Array.isArray(pub.data?.agencies) ? pub.data.agencies : [],
-          }));
-          return;
-        }
-        const firebaseToken = await auth.currentUser.getIdToken();
-        const res = await api.post('/api/agency/me', { firebaseToken });
-        if (!alive) return;
-        setData({
-          myAgency: res.data?.myAgency || null,
-          agencyCoinBalance: Number(res.data?.agencyCoinBalance || 0),
-          hostEarningsDiamonds: Number(res.data?.hostEarningsDiamonds || 0),
-          rosterHosts: Array.isArray(res.data?.rosterHosts) ? res.data.rosterHosts : [],
-          transfers: Array.isArray(res.data?.transfers) ? res.data.transfers : [],
-          officialAgencies: Array.isArray(res.data?.officialAgencies) ? res.data.officialAgencies : [],
-        });
-      } catch {
-        // Keep empty defaults cleanly if offline
-      } finally {
-        if (alive) setLoading(false);
+  const loadAgency = useCallback(async () => {
+    setLoading(true);
+    try {
+      if (!auth.currentUser) {
+        const pub = await api.get('/api/app/public-config');
+        setData((prev) => ({
+          ...prev,
+          officialAgencies: Array.isArray(pub.data?.agencies) ? pub.data.agencies : [],
+        }));
+        return;
       }
-    };
-    void loadAgency();
-    return () => { alive = false; };
+      const firebaseToken = await auth.currentUser.getIdToken();
+      const res = await api.post('/api/agency/me', { firebaseToken });
+      setData({
+        myAgency: res.data?.myAgency || null,
+        myHostAgency: res.data?.myHostAgency || null,
+        agencyReleaseRequested: Boolean(res.data?.agencyReleaseRequested),
+        agencyCoinBalance: Number(res.data?.agencyCoinBalance || 0),
+        hostEarningsDiamonds: Number(res.data?.hostEarningsDiamonds || 0),
+        rosterHosts: Array.isArray(res.data?.rosterHosts) ? res.data.rosterHosts : [],
+        transfers: Array.isArray(res.data?.transfers) ? res.data.transfers : [],
+        myRequests: Array.isArray(res.data?.myRequests) ? res.data.myRequests : [],
+        officialAgencies: Array.isArray(res.data?.officialAgencies) ? res.data.officialAgencies : [],
+      });
+    } catch {
+      // Keep empty defaults cleanly if offline
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  const coinAgencies = data.officialAgencies.filter((a) => !/host/i.test(String(a.type || '')));
-  const hostAgencies = data.officialAgencies.filter((a) => /host/i.test(String(a.type || '')));
+  useEffect(() => {
+    void loadAgency();
+    const onPullRefresh = () => {
+      void loadAgency();
+    };
+    window.addEventListener('pardais:pull-refresh', onPullRefresh);
+    return () => window.removeEventListener('pardais:pull-refresh', onPullRefresh);
+  }, [loadAgency]);
+
+  const submitAgencyRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!auth.currentUser) {
+      notify?.('Please sign in to apply for an agency.');
+      return;
+    }
+    if (!applyForm.agencyName.trim()) {
+      notify?.('Enter your agency name.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const firebaseToken = await auth.currentUser.getIdToken();
+      await api.post('/api/agencies/apply', {
+        firebaseToken,
+        category: applyForm.category,
+        agencyName: applyForm.agencyName.trim(),
+        whatsapp: applyForm.whatsapp.trim(),
+        country: applyForm.country,
+        experienceNote: applyForm.experienceNote.trim(),
+      });
+      notify?.('Agency request submitted to Super Admin for review!');
+      setApplyForm((prev) => ({ ...prev, agencyName: '', experienceNote: '' }));
+      await loadAgency();
+    } catch (err: any) {
+      notify?.(err?.response?.data?.error || err?.message || 'Could not submit request.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const submitHostRelease = async () => {
+    if (!auth.currentUser) {
+      notify?.('Please sign in first.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const firebaseToken = await auth.currentUser.getIdToken();
+      await api.post('/api/agencies/host-release-request', {
+        firebaseToken,
+        reason: releaseNote.trim() || 'Host requested agency release via Super Admin',
+      });
+      notify?.('Release request sent to Super Admin!');
+      setReleaseNote('');
+      await loadAgency();
+    } catch (err: any) {
+      notify?.(err?.response?.data?.error || err?.message || 'Could not submit release request.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const coinAgencies = data.officialAgencies.filter(
+    (a) => a.category === 'coin_agency' || a.category === 'coin' || (!a.category && !/host/i.test(String(a.type || ''))),
+  );
+  const hostAgencies = data.officialAgencies.filter(
+    (a) => a.category === 'host_agency' || a.category === 'host' || /host/i.test(String(a.type || '')),
+  );
 
   return (
     <div className="profile-modal-backdrop" onClick={onClose}>
@@ -486,10 +551,10 @@ function AgencyCenter({ onClose }: { onClose: () => void }) {
           <button type="button" onClick={onClose}><X /></button>
         </header>
         <div className="agency-tabs">
-          {(['Coin Seller', 'Host Agency'] as const).map((x) => (
+          {(['Coin Seller', 'Host Agency', 'Apply'] as const).map((x) => (
             <button type="button" className={tab === x ? 'active' : ''} onClick={() => setTab(x)} key={x}>
-              {x === 'Coin Seller' ? <Coins /> : <Crown />}
-              {x}
+              {x === 'Coin Seller' ? <Coins /> : x === 'Host Agency' ? <Crown /> : <Plus />}
+              {x === 'Apply' ? 'Request Agency' : x}
             </button>
           ))}
         </div>
@@ -502,24 +567,46 @@ function AgencyCenter({ onClose }: { onClose: () => void }) {
             <div className="agency-balance">
               <small>AGENCY COIN BALANCE</small>
               <b><Coins /> {data.agencyCoinBalance.toLocaleString()}</b>
+              {data.myAgency && (
+                <small style={{ display: 'block', marginTop: 4, opacity: 0.85 }}>
+                  LV.{data.myAgency.level || 1} · {Number(data.myAgency.commissionPercent || 0)}% Commission
+                  {data.myAgency.frozen ? ' · FROZEN' : ''}
+                  {data.myAgency.coinsSuspended ? ' · COINS SUSPENDED' : ''}
+                </small>
+              )}
             </div>
             <div className="agency-box">
-              <h3><ShieldCheck /> {data.myAgency ? `${data.myAgency.name} (${data.myAgency.id})` : 'Official Coin Seller Account'}</h3>
+              <h3><ShieldCheck /> {data.myAgency ? `${data.myAgency.name} (${data.myAgency.code || data.myAgency.id})` : 'Official Coin Seller Account'}</h3>
               <p>
                 {data.myAgency
-                  ? `Status: ${data.myAgency.status} · Type: ${data.myAgency.type}. Your account is linked to this verified Pardais Party agency.`
-                  : 'Your account is not registered as an official Coin Seller Agency yet. Contact Pardais Party Admin to activate an official agency ID and coin balance.'}
+                  ? `Status: ${data.myAgency.status}${data.myAgency.coinsSuspended ? ' (Coins Suspended by Admin)' : ''}${data.myAgency.frozen ? ' (Agency Frozen by Admin)' : ''}.`
+                  : 'You do not have an active Coin Agency yet. Submit a Request for Agency and Super Admin can approve your agency directly.'}
               </p>
+              {!data.myAgency && (
+                <button
+                  type="button"
+                  className="profile-save-btn"
+                  style={{ marginTop: 10 }}
+                  onClick={() => {
+                    setApplyForm((f) => ({ ...f, category: 'coin_agency' }));
+                    setTab('Apply');
+                  }}
+                >
+                  Request Coin Agency
+                </button>
+              )}
             </div>
             <div className="agency-box">
               <h3><Building2 /> Verified Coin Agencies ({coinAgencies.length})</h3>
               {coinAgencies.length > 0 ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
-                  {coinAgencies.slice(0, 8).map((ag: any) => (
+                  {coinAgencies.slice(0, 12).map((ag: any) => (
                     <div key={ag.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13, paddingBottom: 6, borderBottom: '1px solid rgba(148,163,184,0.16)' }}>
                       <div>
                         <b>{ag.name}</b>
-                        <small style={{ display: 'block', opacity: 0.72 }}>ID: {ag.id} · {ag.status}</small>
+                        <small style={{ display: 'block', opacity: 0.72 }}>
+                          ID: {ag.code || ag.id} · LV.{ag.level || 1} · {ag.status}
+                        </small>
                       </div>
                       <span style={{ fontSize: 11, fontWeight: 700, color: '#10b981' }}>OFFICIAL</span>
                     </div>
@@ -530,34 +617,85 @@ function AgencyCenter({ onClose }: { onClose: () => void }) {
               )}
             </div>
             <div className="agency-box">
-              <h3><Clock /> Recent Wallet &amp; Agency Activity</h3>
+              <h3><Clock /> Agency Transaction History</h3>
               {data.transfers.length > 0 ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
-                  {data.transfers.slice(0, 6).map((t: any) => (
-                    <div key={t.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5 }}>
-                      <span>{t.note || t.type}</span>
-                      <b>{Number(t.amount || 0).toLocaleString()} {t.currency}</b>
+                  {data.transfers.slice(0, 12).map((t: any) => (
+                    <div key={t.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, gap: 8 }}>
+                      <span>{t.note || String(t.type || '').replace(/_/g, ' ')}</span>
+                      <b>{Number(t.amount || 0).toLocaleString()} {t.currency || 'Coins'}</b>
                     </div>
                   ))}
                 </div>
               ) : (
-                <p>No agency coin transfers yet.</p>
+                <p>No agency coin transactions yet.</p>
               )}
             </div>
           </div>
-        ) : (
+        ) : tab === 'Host Agency' ? (
           <div className="agency-content">
             <div className="agency-balance host">
-              <small>HOST AGENCY ROSTER · YOUR EARNINGS</small>
+              <small>HOST AGENCY ROSTER · EARNINGS</small>
               <b><Users /> {data.rosterHosts.length} Hosts · {data.hostEarningsDiamonds.toLocaleString()} 💎</b>
+              {(data.myAgency?.category === 'host_agency' || data.myAgency?.category === 'host') && (
+                <small style={{ display: 'block', marginTop: 4, opacity: 0.85 }}>
+                  Target: {Number(data.myAgency.monthlyTargetDiamonds || 0).toLocaleString()} 💎 · {Number(data.myAgency.monthlyTargetHours || 0)}h · Comm: {Number(data.myAgency.commissionPercent || 0)}%
+                </small>
+              )}
             </div>
+
+            {data.myHostAgency && (
+              <div className="agency-box">
+                <h3><ShieldCheck /> My Current Host Agency: {data.myHostAgency.name}</h3>
+                <p>
+                  Agency ID: <b>{data.myHostAgency.code || data.myHostAgency.id}</b> · LV.{data.myHostAgency.level || 1}
+                </p>
+                {data.agencyReleaseRequested ? (
+                  <p style={{ color: '#fbbf24', fontWeight: 700, marginTop: 6 }}>
+                    Release request submitted — Super Admin has been notified to review and release your account.
+                  </p>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 }}>
+                    <input
+                      value={releaseNote}
+                      onChange={(e) => setReleaseNote(e.target.value)}
+                      placeholder="Reason for leaving agency (optional)"
+                      style={{
+                        width: '100%',
+                        padding: '9px 12px',
+                        borderRadius: 10,
+                        border: '1px solid rgba(148,163,184,0.28)',
+                        background: 'rgba(15,23,42,0.45)',
+                        color: 'inherit',
+                        fontSize: 13,
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="profile-save-btn"
+                      disabled={submitting}
+                      style={{ background: 'linear-gradient(135deg, #ef4444, #b91c1c)' }}
+                      onClick={() => void submitHostRelease()}
+                    >
+                      {submitting ? 'Submitting…' : 'Request Release from Agency (Super Admin)'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="agency-box">
-              <h3><Users /> My Linked Hosts ({data.rosterHosts.length})</h3>
+              <h3><Users /> Linked Hosts ({data.rosterHosts.length})</h3>
               {data.rosterHosts.length > 0 ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
                   {data.rosterHosts.map((h: any) => (
                     <div key={h.uid} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, paddingBottom: 6, borderBottom: '1px solid rgba(148,163,184,0.16)' }}>
-                      <span><b>{h.name}</b> <small style={{ opacity: 0.7 }}>Lv.{h.level} · {h.publicId}</small></span>
+                      <span>
+                        <b>{h.name}</b>{' '}
+                        <small style={{ opacity: 0.75 }}>
+                          Lv.{h.level} · {h.publicId} · {Number(h.liveHours || 0)}h live
+                        </small>
+                      </span>
                       <b>{Number(h.earningDiamonds || 0).toLocaleString()} 💎</b>
                     </div>
                   ))}
@@ -567,18 +705,162 @@ function AgencyCenter({ onClose }: { onClose: () => void }) {
               )}
             </div>
             <div className="agency-box">
-              <h3><Crown /> Official Host Agencies ({hostAgencies.length || data.officialAgencies.length})</h3>
-              {(hostAgencies.length > 0 ? hostAgencies : data.officialAgencies).length > 0 ? (
+              <h3><Crown /> Official Host Agencies ({hostAgencies.length})</h3>
+              {hostAgencies.length > 0 ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
-                  {(hostAgencies.length > 0 ? hostAgencies : data.officialAgencies).slice(0, 6).map((ag: any) => (
+                  {hostAgencies.slice(0, 12).map((ag: any) => (
                     <div key={`host-${ag.id}`} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
-                      <span><b>{ag.name}</b></span>
-                      <small style={{ opacity: 0.75 }}>{ag.id}</small>
+                      <span><b>{ag.name}</b> <small style={{ opacity: 0.7 }}>LV.{ag.level || 1}</small></span>
+                      <small style={{ opacity: 0.75 }}>{ag.code || ag.id}</small>
                     </div>
                   ))}
                 </div>
               ) : (
-                <p>Contact Pardais Party Admin to register a Host Agency.</p>
+                <p>No active host agencies listed yet. Apply in Request Agency tab.</p>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="agency-content">
+            <form className="agency-box" onSubmit={(e) => void submitAgencyRequest(e)} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <h3><Plus /> Request for Agency</h3>
+              <p style={{ margin: 0, fontSize: 12.5, opacity: 0.85 }}>
+                Apply for an official Coin Agency or Host Agency. Your request goes directly to Super Admin Agency Center for approval.
+              </p>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <button
+                  type="button"
+                  onClick={() => setApplyForm((f) => ({ ...f, category: 'coin_agency' }))}
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    border: applyForm.category === 'coin_agency' ? '1.5px solid #f59e0b' : '1px solid rgba(148,163,184,0.28)',
+                    background: applyForm.category === 'coin_agency' ? 'rgba(245,158,11,0.18)' : 'transparent',
+                    color: 'inherit',
+                    fontWeight: 700,
+                    fontSize: 13,
+                  }}
+                >
+                  🪙 Coin Agency
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setApplyForm((f) => ({ ...f, category: 'host_agency' }))}
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    border: applyForm.category === 'host_agency' ? '1.5px solid #a855f7' : '1px solid rgba(148,163,184,0.28)',
+                    background: applyForm.category === 'host_agency' ? 'rgba(168,85,247,0.18)' : 'transparent',
+                    color: 'inherit',
+                    fontWeight: 700,
+                    fontSize: 13,
+                  }}
+                >
+                  👑 Host Agency
+                </button>
+              </div>
+              <input
+                value={applyForm.agencyName}
+                onChange={(e) => setApplyForm((f) => ({ ...f, agencyName: e.target.value }))}
+                placeholder="Desired Agency Name *"
+                required
+                style={{
+                  width: '100%',
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  border: '1px solid rgba(148,163,184,0.28)',
+                  background: 'rgba(15,23,42,0.45)',
+                  color: 'inherit',
+                  fontSize: 13.5,
+                }}
+              />
+              <input
+                value={applyForm.whatsapp}
+                onChange={(e) => setApplyForm((f) => ({ ...f, whatsapp: e.target.value }))}
+                placeholder="WhatsApp / Contact Number (+92...)"
+                style={{
+                  width: '100%',
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  border: '1px solid rgba(148,163,184,0.28)',
+                  background: 'rgba(15,23,42,0.45)',
+                  color: 'inherit',
+                  fontSize: 13.5,
+                }}
+              />
+              <select
+                value={applyForm.country}
+                onChange={(e) => setApplyForm((f) => ({ ...f, country: e.target.value }))}
+                style={{
+                  width: '100%',
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  border: '1px solid rgba(148,163,184,0.28)',
+                  background: 'rgba(15,23,42,0.85)',
+                  color: 'inherit',
+                  fontSize: 13.5,
+                }}
+              >
+                {COUNTRY_OPTIONS.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.name} ({c.code})
+                  </option>
+                ))}
+              </select>
+              <textarea
+                rows={3}
+                value={applyForm.experienceNote}
+                onChange={(e) => setApplyForm((f) => ({ ...f, experienceNote: e.target.value }))}
+                placeholder="Experience, expected host count, or message to Super Admin (optional)"
+                style={{
+                  width: '100%',
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  border: '1px solid rgba(148,163,184,0.28)',
+                  background: 'rgba(15,23,42,0.45)',
+                  color: 'inherit',
+                  fontSize: 13,
+                  resize: 'vertical',
+                }}
+              />
+              <button type="submit" className="profile-save-btn" disabled={submitting}>
+                {submitting ? 'Submitting Request…' : 'Submit Agency Request'}
+              </button>
+            </form>
+
+            <div className="agency-box">
+              <h3><Clock /> My Submitted Requests ({data.myRequests.length})</h3>
+              {data.myRequests.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+                  {data.myRequests.map((r: any) => (
+                    <div key={r.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12.5, paddingBottom: 6, borderBottom: '1px solid rgba(148,163,184,0.16)' }}>
+                      <div>
+                        <b>
+                          {r.requestType === 'host_release'
+                            ? `Host Release (${r.agencyName || 'Agency'})`
+                            : `${r.agencyName} (${r.category === 'host_agency' || r.category === 'host' ? 'Host' : 'Coin'} Agency)`}
+                        </b>
+                        {(r.reviewNote || r.adminNote) && <small style={{ display: 'block', opacity: 0.78 }}>Admin: {r.reviewNote || r.adminNote}</small>}
+                      </div>
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 800,
+                          color:
+                            r.status === 'approved'
+                              ? '#10b981'
+                              : r.status === 'rejected'
+                                ? '#f87171'
+                                : '#fbbf24',
+                        }}
+                      >
+                        {String(r.status || 'pending').toUpperCase()}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p>No requests submitted yet.</p>
               )}
             </div>
           </div>
@@ -614,7 +896,18 @@ function HomeStories({ notify, onJoinLive }: { notify:(message:string)=>void; on
     }catch(e){console.warn('Stories feed unavailable',e);}
     finally{inFlightRef.current = false;}
   },[]);
-  useEffect(()=>{void load();const t=window.setInterval(()=>void load(),30000);return()=>window.clearInterval(t);},[load]);
+  useEffect(() => {
+    void load();
+    const t = window.setInterval(() => void load(), 30000);
+    const onPullRefresh = () => {
+      void load();
+    };
+    window.addEventListener('pardais:pull-refresh', onPullRefresh);
+    return () => {
+      window.clearInterval(t);
+      window.removeEventListener('pardais:pull-refresh', onPullRefresh);
+    };
+  }, [load]);
   const mine=feed.filter(s=>s.ownerUid===ownUid);
   const grouped=Array.from(new Map(feed.map(s=>[s.ownerUid,s])).values()).filter(s=>s.ownerUid!==ownUid);
   const openStoryViewer = (story: any) => {
@@ -933,7 +1226,7 @@ function App() {
   });
   const [levelTable, setLevelTable] = useState<any[]>(LEVEL_COIN_ROWS);
   const [myVipLabel, setMyVipLabel] = useState<string>('Member');
-  const [dynamicAgencies, setDynamicAgencies] = useState<any[]>(OFFICIAL_AGENCIES);
+  const [dynamicAgencies, setDynamicAgencies] = useState<any[]>([]);
   const [publicAboutApp, setPublicAboutApp] = useState<any>(null);
   const [publicAppSettings, setPublicAppSettings] = useState<any>({
     whatsappChannelUrl: '',
@@ -1236,7 +1529,7 @@ function App() {
     const verifyReturn = async () => {
       setSafepayStatusBanner({
         tone: 'info',
-        text: status === 'cancelled' ? 'Updating cancelled card checkout...' : 'Verifying your Safepay card payment...',
+        text: status === 'cancelled' ? 'Updating cancelled checkout...' : 'Verifying your online payment...',
       });
       try {
         const firebaseToken = await firebaseUser.getIdToken();
@@ -1256,20 +1549,20 @@ function App() {
           notify(msg);
           void refreshWallet();
         } else if (data.status === 'cancelled') {
-          setSafepayStatusBanner({ tone: 'info', text: 'Card payment was cancelled. No amount was charged.' });
+          setSafepayStatusBanner({ tone: 'info', text: 'Payment was cancelled. No amount was charged.' });
         } else if (data.status === 'failed') {
-          setSafepayStatusBanner({ tone: 'error', text: 'Card payment could not be completed. Please try again.' });
+          setSafepayStatusBanner({ tone: 'error', text: 'Payment could not be completed. Please try again.' });
         } else {
           setSafepayStatusBanner({
             tone: 'info',
-            text: 'Payment confirmation is still processing with Safepay. Your Coins will appear automatically once settled.',
+            text: 'Payment confirmation is still processing. Your Coins will appear automatically once settled.',
           });
         }
       } catch (err) {
         if (!alive) return;
         setSafepayStatusBanner({
           tone: 'error',
-          text: err instanceof Error ? err.message : 'Could not verify Safepay payment status.',
+          text: err instanceof Error ? err.message : 'Could not verify payment status.',
         });
       }
     };
@@ -1373,7 +1666,7 @@ function App() {
       ]);
       if (cfgRes.status === 'fulfilled') {
         const data = cfgRes.value.data || {};
-        if (Array.isArray(data.agencies) && data.agencies.length > 0) {
+        if (Array.isArray(data.agencies)) {
           setDynamicAgencies(data.agencies);
         }
         if (data.aboutApp && typeof data.aboutApp === 'object') {
@@ -2608,6 +2901,53 @@ function App() {
       // ignore
     }
   }, []);
+
+  const handlePullRefresh = useCallback(async () => {
+    const tasks: Promise<any>[] = [
+      loadPublicConfig(),
+      api.get('/api/live/active').then((response) => {
+        const rawLives = Array.isArray(response.data?.lives) ? response.data.lives : [];
+        const seenLiveOwners = new Set<string>();
+        const nextLives = rawLives.filter((item: any) => {
+          const owner = String(item?.ownerUid || '');
+          if (owner && seenLiveOwners.has(owner)) return false;
+          if (owner) seenLiveOwners.add(owner);
+          return true;
+        });
+        setActiveLiveStreams((prev) => (sameSerialized(prev, nextLives) ? prev : nextLives));
+      }).catch(() => undefined),
+      api.get('/api/party/rooms').then((response) => {
+        const items = Array.isArray(response.data?.rooms) ? response.data.rooms : [];
+        const seenRoomOwners = new Set<string>();
+        const publicRooms = items.filter((room: any) => {
+          if (room.privacy === 'Private') return false;
+          const owner = String(room?.ownerUid || '');
+          if (owner && seenRoomOwners.has(owner)) return false;
+          if (owner) seenRoomOwners.add(owner);
+          return true;
+        });
+        setPartyRooms((prev) => (sameSerialized(prev, publicRooms) ? prev : publicRooms));
+        setRoomsLoading(false);
+      }).catch(() => undefined),
+    ];
+    if (auth.currentUser) {
+      tasks.push(
+        refreshWallet(),
+        refreshPkProfileData(),
+        loadNotificationsAndPrefs(),
+        loadChatUnreadCount(),
+        loadCoupleStatus(),
+      );
+    }
+    await Promise.allSettled(tasks);
+  }, [
+    loadPublicConfig,
+    refreshWallet,
+    refreshPkProfileData,
+    loadNotificationsAndPrefs,
+    loadChatUnreadCount,
+    loadCoupleStatus,
+  ]);
 
   const markNotificationRead = useCallback(async (notificationId: string) => {
     setNotifications((v) => v.map((n) => (String(n.id) === String(notificationId) ? { ...n, read: true } : n)));
@@ -4227,224 +4567,54 @@ function App() {
               </section>
             )}
 
-            <section className="wallet-section" id="wallet-packages">
-              <div className="wallet-section-title">
-                <div><h2>Buy Coins</h2><p>Official PKR packages or enter custom Coins</p></div>
-                <span>10 Coins = Rs. 1</span>
-              </div>
-              <div className="wallet-package-grid">
-                {WALLET_COIN_PACKAGES.map(p=>(
-                  <button
-                    key={p.coins}
-                    type="button"
-                    className={'wallet-package '+(!customCoinsMode && selectedPackage===p.coins+' Coins'?'selected':'')}
-                    onClick={()=>{
-                      setCustomCoinsMode(false);
-                      setSelectedPackage(p.coins+' Coins');
-                    }}
-                  >
-                    <span><Coins/></span>
-                    <b>{p.coins}</b>
-                    <small>Coins</small>
-                    <strong>{p.price}</strong>
-                  </button>
-                ))}
-              </div>
-              {(() => {
-                const cleanedCustom = customCoinsInput.replace(/[^0-9]/g, '');
-                const parsedCustomCoins = cleanedCustom ? Number(cleanedCustom) : 0;
-                const customTooLow = cleanedCustom.length > 0 && parsedCustomCoins < 1000;
-                const customTooHigh = parsedCustomCoins > 5_000_000;
-                const customBadStep = cleanedCustom.length > 0 && parsedCustomCoins >= 1000 && !customTooHigh && parsedCustomCoins % 10 !== 0;
-                const isCustomValid = Boolean(
-                  cleanedCustom.length > 0 &&
-                  Number.isSafeInteger(parsedCustomCoins) &&
-                  parsedCustomCoins >= 1000 &&
-                  parsedCustomCoins <= 5_000_000 &&
-                  parsedCustomCoins % 10 === 0
-                );
-                const customPricePkr = isCustomValid ? parsedCustomCoins / 10 : 0;
-                const activePreset =
-                  WALLET_COIN_PACKAGES.find((p) => `${p.coins} Coins` === selectedPackage) ||
-                  WALLET_COIN_PACKAGES[1];
-                const activeLabel = customCoinsMode
-                  ? isCustomValid
-                    ? `${parsedCustomCoins.toLocaleString()} Coins`
-                    : 'Custom Coins'
-                  : `${activePreset.coins} Coins`;
-                const activePriceLabel = customCoinsMode
-                  ? isCustomValid
-                    ? `Rs. ${customPricePkr.toLocaleString()}`
-                    : '—'
-                  : activePreset.price;
-                const customErrorText = !customCoinsMode
-                  ? ''
-                  : !cleanedCustom
-                    ? 'Enter any Coin amount (min 1,000 Coins = Rs. 100, multiple of 10).'
-                    : customTooLow
-                      ? 'Minimum custom purchase is 1,000 Coins (Rs. 100).'
-                      : customTooHigh
-                        ? 'Maximum custom purchase is 5,000,000 Coins (Rs. 500,000).'
-                        : customBadStep
-                          ? 'Please enter a multiple of 10 Coins (10 Coins = Rs. 1).'
-                          : '';
-                const buyDisabled = safepayCheckoutBusy || (customCoinsMode && !isCustomValid);
+            <CoinStoreSection
+              firebaseUser={firebaseUser}
+              safepayConfig={safepayConfig}
+              externalBanner={safepayStatusBanner}
+              onDismissExternalBanner={() => setSafepayStatusBanner(null)}
+              onBalanceUpdated={(nextBalance) => setSharedCoinBalance(nextBalance)}
+              onRefreshWallet={refreshWallet}
+              onOpenAgencyChat={(summary) => {
+                setActive('Chat');
+                notify(summary);
+              }}
+              notify={notify}
+            />
 
-                return (
-                  <>
-                    <div
-                      className={`wallet-custom-coins-box ${customCoinsMode ? 'selected' : ''}`}
-                      onClick={() => setCustomCoinsMode(true)}
-                    >
-                      <div className="wallet-custom-coins-head">
-                        <label htmlFor="pp-custom-coins-input">
-                          <Coins size={15} />
-                          <span>Custom Coins</span>
-                        </label>
-                        <strong>
-                          {customCoinsMode && isCustomValid
-                            ? `Rs. ${customPricePkr.toLocaleString()}`
-                            : '1,000 – 5,000,000 Coins'}
-                        </strong>
-                      </div>
-                      <div className="wallet-custom-coins-input-row">
-                        <input
-                          id="pp-custom-coins-input"
-                          type="text"
-                          inputMode="numeric"
-                          pattern="[0-9]*"
-                          value={customCoinsInput}
-                          onFocus={() => setCustomCoinsMode(true)}
-                          onChange={(e) => {
-                            const digitsOnly = e.target.value.replace(/[^0-9]/g, '').slice(0, 7);
-                            setCustomCoinsInput(digitsOnly);
-                            setCustomCoinsMode(true);
-                          }}
-                          placeholder="Type coins (e.g. 15000)"
-                          aria-label="Enter custom coins amount"
-                        />
-                        {customCoinsInput && (
-                          <button
-                            type="button"
-                            className="wallet-custom-coins-clear"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setCustomCoinsInput('');
-                              setCustomCoinsMode(false);
-                            }}
-                            aria-label="Clear custom coins"
-                          >
-                            ×
-                          </button>
-                        )}
-                      </div>
-                      {customCoinsMode && isCustomValid ? (
-                        <small className="wallet-custom-coins-preview">
-                          {parsedCustomCoins.toLocaleString()} Coins = <b>Rs. {customPricePkr.toLocaleString()}</b>
-                        </small>
-                      ) : customErrorText ? (
-                        <small className={`wallet-custom-coins-hint ${cleanedCustom ? 'is-error' : ''}`}>
-                          {customErrorText}
-                        </small>
-                      ) : (
-                        <small className="wallet-custom-coins-hint">
-                          Tap here to type any custom Coin amount (min 1,000 Coins = Rs. 100)
-                        </small>
-                      )}
-                    </div>
-
-                    <div className="wallet-payment-box">
-                      <h3>Choose payment method</h3>
-                      {safepayStatusBanner && (
-                        <div className={`pp-safepay-banner is-${safepayStatusBanner.tone}`}>
-                          <span>{safepayStatusBanner.text}</span>
-                          <button type="button" onClick={() => setSafepayStatusBanner(null)} aria-label="Dismiss payment status">
-                            ×
-                          </button>
+            {!isPlayStoreAndroidApp() && (
+              <section className="wallet-section">
+                <div className="wallet-section-title">
+                  <div><h2>Offline Coin Agencies</h2><p>Contact an official agency to buy Coins directly</p></div>
+                  <Building2/>
+                </div>
+                <input className="wallet-agency-search" value={agencySearch} onChange={e=>setAgencySearch(e.target.value)} placeholder="Search coin agencies..."/>
+                <div className="wallet-agency-list">
+                  {dynamicAgencies
+                    .filter((a) => a.category !== 'host_agency' && a.category !== 'host' && !/host/i.test(String(a.type || '')))
+                    .filter((a) => {
+                      const q = agencySearch.trim().toLowerCase();
+                      return !q || String(a.name || '').toLowerCase().includes(q) || String(a.code || a.id || '').toLowerCase().includes(q);
+                    })
+                    .map((a) => (
+                      <article key={a.id || a.code}>
+                        <span>{a.initials || String(a.name || 'AG').slice(0, 2).toUpperCase()}</span>
+                        <div>
+                          <b>{a.name}</b>
+                          <small>{a.code || a.id} · LV.{a.level || 1} Official Coin Agency</small>
                         </div>
-                      )}
-                      <div className="wallet-payment-methods is-four-col">
-                        {['Card (Safepay)', 'Easypaisa', 'JazzCash', 'Bank Transfer'].map(m=>(
-                          <button key={m} type="button" className={paymentMethod===m?'selected':''} onClick={()=>setPaymentMethod(m)}>
-                            {m==='Card (Safepay)'?<CreditCard/>:m==='Bank Transfer'?<Building2/>:<Smartphone/>}{m}
-                          </button>
-                        ))}
-                      </div>
-                      {paymentMethod === 'Card (Safepay)' ? (
-                        <>
-                          <div className="pp-safepay-meta">
-                            <ShieldCheck />
-                            <div>
-                              <b>Safepay Pakistan · PKR Online Card Checkout</b>
-                              <small>
-                                Visa, Mastercard &amp; Pakistani Debit/Credit Cards · Instant automatic Coin credit
-                                {safepayConfig.loaded && safepayConfig.configured
-                                  ? safepayConfig.environment === 'production'
-                                    ? ' · Live'
-                                    : ' · Sandbox Mode'
-                                  : safepayConfig.loaded
-                                    ? ' · Merchant API keys pending setup'
-                                    : ''}
-                              </small>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            className="wallet-primary-action"
-                            disabled={buyDisabled}
-                            onClick={handleSafepayCardCheckout}
-                          >
-                            <CreditCard/>{' '}
-                            {safepayCheckoutBusy
-                              ? 'Opening Safepay Checkout...'
-                              : customCoinsMode && !isCustomValid
-                                ? 'Enter Custom Coins to Buy'
-                                : `Pay ${activePriceLabel} (${activeLabel}) via Card`}
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          className="wallet-primary-action"
-                          disabled={customCoinsMode && !isCustomValid}
-                          onClick={()=>{
-                            if (customCoinsMode && !isCustomValid) {
-                              notify(customErrorText || 'Please enter a valid custom Coin amount.');
-                              return;
-                            }
-                            setActive('Chat');
-                            notify(`Selected ${activeLabel} (${activePriceLabel}) via ${paymentMethod}. Message an Official Coin Agency in Chat to complete recharge.`);
-                          }}
-                        >
-                          <CreditCard/>{' '}
-                          {customCoinsMode && !isCustomValid
-                            ? 'Enter Custom Coins to Order'
-                            : `Order ${activeLabel} (${activePriceLabel}) via ${paymentMethod}`}
+                        <button onClick={() => { setActive('Chat'); notify('Opened Chat inbox — search for ' + a.name); }}>
+                          <MessageCircle /> Inbox
                         </button>
-                      )}
-                      <small>Official rate: Rs. 1 = 10 Coins · Rs. 1,000 = 10,000 Coins · Rs. 10,000 = 100,000 Coins.</small>
+                      </article>
+                    ))}
+                  {dynamicAgencies.filter((a) => a.category !== 'host_agency' && a.category !== 'host' && !/host/i.test(String(a.type || ''))).length === 0 && (
+                    <div style={{ padding: '12px 4px', fontSize: 13, opacity: 0.78 }}>
+                      No official coin agencies listed yet.
                     </div>
-                  </>
-                );
-              })()}
-            </section>
-
-            <section className="wallet-section">
-              <div className="wallet-section-title">
-                <div><h2>Offline Coin Agencies</h2><p>Contact an official agency to buy Coins directly</p></div>
-                <Building2/>
-              </div>
-              <input className="wallet-agency-search" value={agencySearch} onChange={e=>setAgencySearch(e.target.value)} placeholder="Search coin agencies..."/>
-              <div className="wallet-agency-list">
-                {WALLET_OFFLINE_AGENCIES.filter(a=>a.name.toLowerCase().includes(agencySearch.toLowerCase())).map(a=>(
-                  <article key={a.code}>
-                    <span>{a.initials}</span>
-                    <div><b>{a.name}</b><small>{a.code} · Official Coin Seller</small></div>
-                    <button onClick={()=>{setActive('Chat');notify('Opened Chat inbox — search for '+a.name);}}><MessageCircle/> Inbox</button>
-                  </article>
-                ))}
-              </div>
-            </section>
+                  )}
+                </div>
+              </section>
+            )}
           </>
         ) : (
           <>
@@ -5923,7 +6093,7 @@ function App() {
       })()}
       {deleteAccountOpen && <div className="profile-modal-backdrop" onClick={()=>setDeleteAccountOpen(false)}><section className="profile-editor-modal settings-delete-modal" onClick={e=>e.stopPropagation()}><header><div><span className="eyebrow">ACCOUNT SECURITY</span><h2><Ban/> Delete account</h2></div><button onClick={()=>setDeleteAccountOpen(false)}><X/></button></header><p>Your account will be put on hold for 30 days. It will not be permanently deleted immediately.</p><ul><li>You can recover it within 30 days by signing in again with the same Google account.</li><li>After verification, the hold can be cancelled.</li><li>After 30 days, the account becomes eligible for permanent deletion.</li></ul><label>Type DELETE to confirm<input value={deleteAccountConfirm} onChange={e=>setDeleteAccountConfirm(e.target.value)} placeholder="DELETE"/></label><button className="profile-save-btn danger" disabled={deleteAccountConfirm!=='DELETE'||deleteAccountBusy||!firebaseUser} onClick={async()=>{setDeleteAccountBusy(true);try{const token=await firebaseUser!.getIdToken();await api.post('/api/account/request-deletion',{firebaseToken:token});await signOutUnified();setDeleteAccountOpen(false);setSettingsOpen(false);setEntryStage('welcome');notify('Account placed on a 30-day hold. Sign in again within 30 days to recover.');}catch(e){notify(e instanceof Error?e.message:'Could not request account deletion.');}finally{setDeleteAccountBusy(false);}}}>{deleteAccountBusy?'Processing…':'Confirm 30-day hold'}</button></section></div>}
       {achievementVaultOpen && <AchievementVault onClose={()=>setAchievementVaultOpen(false)} notify={notify} level={myLevel} vipLabel={myVipLabel} spentCoins={Number(myLevelProgress?.totalQualifyingCoinsSpent || 0)}/>}
-      {agencyCenterOpen && <AgencyCenter onClose={()=>setAgencyCenterOpen(false)}/>}
+      {agencyCenterOpen && <AgencyCenter onClose={()=>setAgencyCenterOpen(false)} notify={notify}/>}
       {connectionsModal && (
         <div className="profile-modal-backdrop" onClick={() => setConnectionsModal(null)}>
           <section className="profile-editor-modal" onClick={(e) => e.stopPropagation()}>
@@ -6109,18 +6279,21 @@ function App() {
               />
             </div>
             <div className="pp-agencies-modal-list">
-              {dynamicAgencies.filter(item => {
-                const q = homeAgencyQuery.trim().toLowerCase();
-                return !q || String(item.name || '').toLowerCase().includes(q) || String(item.id || '').toLowerCase().includes(q);
-              }).map(item => (
+              {dynamicAgencies
+                .filter(item => item.category !== 'host' && !/host/i.test(String(item.type || '')))
+                .filter(item => {
+                  const q = homeAgencyQuery.trim().toLowerCase();
+                  return !q || String(item.name || '').toLowerCase().includes(q) || String(item.code || item.id || '').toLowerCase().includes(q);
+                })
+                .map(item => (
                 <article key={item.id} className="official-agency-card pp-agency-sheet-card">
                   <div className="agency-card-top">
                     <div className="agency-logo">{item.initials}<span>✓</span></div>
                     <div className="agency-card-name">
                       <h3>{item.name}</h3>
                       <div className="agency-tags">
-                        <b><ShieldCheck /> Official Coin Seller Agency</b>
-                        <small>⌗ {item.id}</small>
+                        <b><ShieldCheck /> Official Coin Agency · LV.{item.level || 1}</b>
+                        <small>⌗ {item.code || item.id}</small>
                       </div>
                     </div>
                     <span className="agency-active"><i />{item.status}</span>
@@ -6129,7 +6302,7 @@ function App() {
                     <span><Coins /></span>
                     <div>
                       <b>Get coins from official agency direct</b>
-                      <small>Managed by Pardais Party App · Available Stock verified</small>
+                      <small>Managed by Pardais Party App · Verified Coin Seller</small>
                     </div>
                     <strong>OFFICIAL</strong>
                   </div>
@@ -6148,18 +6321,36 @@ function App() {
                     <button
                       type="button"
                       className="agency-contact-whatsapp"
-                      onClick={() => notify(item.whatsapp ? `WhatsApp: ${item.whatsapp} (${item.name})` : 'WhatsApp contact for ' + item.name + ' (' + item.id + ')')}
+                      onClick={() => notify(item.whatsapp ? `WhatsApp: ${item.whatsapp} (${item.name})` : 'WhatsApp contact for ' + item.name + ' (' + (item.code || item.id) + ')')}
                     >
                       <MessageCircle /> CONTACT ON WHATSAPP
                     </button>
                   </div>
                 </article>
               ))}
-              {dynamicAgencies.filter(item => {
-                const q = homeAgencyQuery.trim().toLowerCase();
-                return !q || String(item.name || '').toLowerCase().includes(q) || String(item.id || '').toLowerCase().includes(q);
-              }).length === 0 && (
-                <div className="pp-agencies-empty">No official agencies match “{homeAgencyQuery}”.</div>
+              {dynamicAgencies
+                .filter(item => item.category !== 'host' && !/host/i.test(String(item.type || '')))
+                .filter(item => {
+                  const q = homeAgencyQuery.trim().toLowerCase();
+                  return !q || String(item.name || '').toLowerCase().includes(q) || String(item.code || item.id || '').toLowerCase().includes(q);
+                }).length === 0 && (
+                <div className="pp-agencies-empty">
+                  {homeAgencyQuery.trim()
+                    ? `No official agencies match “${homeAgencyQuery}”.`
+                    : 'No official coin agencies active yet.'}
+                  <div style={{ marginTop: 12 }}>
+                    <button
+                      type="button"
+                      className="profile-save-btn"
+                      onClick={() => {
+                        setAgenciesModalOpen(false);
+                        setAgencyCenterOpen(true);
+                      }}
+                    >
+                      Apply for Official Agency
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
           </section>
@@ -6771,6 +6962,11 @@ function App() {
         </section>
       ) : (
         <>
+      <PullToRefresh
+        disabled={isLiveFullscreen || superAdminOpen}
+        source="app-main"
+        onRefresh={handlePullRefresh}
+      />
       {active !== 'Home' && active !== 'Reels' && renderHeader()}
       <main className="main-content">{renderActiveScreen()}</main>
       {!liveExperience && (
