@@ -56,7 +56,10 @@ interface PaymentOrderRow {
   refundedAt: string | null;
 }
 
+type AdminPostFn = (url: string, payload?: Record<string, any>) => Promise<any>;
+
 type Props = {
+  adminPost?: AdminPostFn;
   notify: (msg: string) => void;
 };
 
@@ -69,7 +72,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   bank_transfer: 'Bank Transfer',
 };
 
-export default function CoinPaymentsStudio({ notify }: Props) {
+export default function CoinPaymentsStudio({ adminPost, notify }: Props) {
   const [subTab, setSubTab] = useState<'packages' | 'payments'>('packages');
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState('');
@@ -91,17 +94,30 @@ export default function CoinPaymentsStudio({ notify }: Props) {
   const [confirmRefundOrderId, setConfirmRefundOrderId] = useState<string | null>(null);
   const [refundReason, setRefundReason] = useState('User refund / chargeback reconciliation');
 
-  const getToken = async () => {
-    const user = auth.currentUser;
-    if (!user) throw new Error('Super Admin sign-in is required.');
-    return user.getIdToken();
-  };
+  const postAdmin = useCallback(
+    async (url: string, payload: Record<string, any> = {}) => {
+      if (adminPost) return adminPost(url, payload);
+      const user = auth.currentUser;
+      if (!user) throw new Error('Super Admin sign-in is required.');
+      const run = async (forceRefresh: boolean) => {
+        const firebaseToken = await user.getIdToken(forceRefresh);
+        return api.post(url, { firebaseToken, ...payload }, { Authorization: `Bearer ${firebaseToken}` });
+      };
+      try {
+        return await run(false);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (/sign in|token|expired|unauthorized/i.test(msg)) return run(true);
+        throw err;
+      }
+    },
+    [adminPost],
+  );
 
   const loadPackages = useCallback(async () => {
     setLoading(true);
     try {
-      const firebaseToken = await getToken();
-      const res = await api.post('/api/super-admin/coin-packages/list', { firebaseToken });
+      const res = await postAdmin('/api/super-admin/coin-packages/list');
       setPackages(Array.isArray(res.data?.packages) ? res.data.packages : []);
       if (res.data?.googlePlay) setGooglePlayStatus(res.data.googlePlay);
     } catch (err) {
@@ -109,14 +125,12 @@ export default function CoinPaymentsStudio({ notify }: Props) {
     } finally {
       setLoading(false);
     }
-  }, [notify]);
+  }, [postAdmin, notify]);
 
   const loadPayments = useCallback(async () => {
     setLoading(true);
     try {
-      const firebaseToken = await getToken();
-      const res = await api.post('/api/super-admin/payments/overview', {
-        firebaseToken,
+      const res = await postAdmin('/api/super-admin/payments/overview', {
         provider: providerFilter,
         status: statusFilter,
         query,
@@ -131,7 +145,7 @@ export default function CoinPaymentsStudio({ notify }: Props) {
     } finally {
       setLoading(false);
     }
-  }, [notify, providerFilter, statusFilter, query]);
+  }, [postAdmin, notify, providerFilter, statusFilter, query]);
 
   useEffect(() => {
     if (subTab === 'packages') {
@@ -141,6 +155,18 @@ export default function CoinPaymentsStudio({ notify }: Props) {
     }
   }, [subTab, loadPackages, loadPayments]);
 
+  useEffect(() => {
+    const onPullRefresh = () => {
+      if (subTab === 'packages') {
+        void loadPackages();
+      } else {
+        void loadPayments();
+      }
+    };
+    window.addEventListener('pardais:pull-refresh', onPullRefresh);
+    return () => window.removeEventListener('pardais:pull-refresh', onPullRefresh);
+  }, [subTab, loadPackages, loadPayments]);
+
   const updateLocalPackage = (productId: string, patch: Partial<AdminCoinPackage>) => {
     setPackages((prev) => prev.map((p) => (p.productId === productId ? { ...p, ...patch } : p)));
   };
@@ -148,11 +174,7 @@ export default function CoinPaymentsStudio({ notify }: Props) {
   const handleSavePackage = async (pkg: AdminCoinPackage) => {
     setBusyId(pkg.productId);
     try {
-      const firebaseToken = await getToken();
-      const res = await api.post('/api/super-admin/coin-packages/save', {
-        firebaseToken,
-        ...pkg,
-      });
+      const res = await postAdmin('/api/super-admin/coin-packages/save', { ...pkg });
       if (res.data?.pkg) {
         updateLocalPackage(pkg.productId, res.data.pkg);
       }
@@ -167,8 +189,7 @@ export default function CoinPaymentsStudio({ notify }: Props) {
   const handleResetDefaults = async () => {
     setBusyId('reset');
     try {
-      const firebaseToken = await getToken();
-      const res = await api.post('/api/super-admin/coin-packages/reset', { firebaseToken });
+      const res = await postAdmin('/api/super-admin/coin-packages/reset');
       if (Array.isArray(res.data?.packages)) {
         setPackages(res.data.packages);
       }
@@ -183,11 +204,7 @@ export default function CoinPaymentsStudio({ notify }: Props) {
   const handleApproveManual = async (orderId: string) => {
     setBusyId(`approve_${orderId}`);
     try {
-      const firebaseToken = await getToken();
-      const res = await api.post('/api/super-admin/payments/approve-manual', {
-        firebaseToken,
-        orderId,
-      });
+      const res = await postAdmin('/api/super-admin/payments/approve-manual', { orderId });
       notify(`Approved ${orderId}: +${Number(res.data?.coinsToAdd || 0).toLocaleString()} Coins credited.`);
       await loadPayments();
     } catch (err) {
@@ -200,9 +217,7 @@ export default function CoinPaymentsStudio({ notify }: Props) {
   const handleRefundOrder = async (orderId: string) => {
     setBusyId(`refund_${orderId}`);
     try {
-      const firebaseToken = await getToken();
-      const res = await api.post('/api/super-admin/payments/refund', {
-        firebaseToken,
+      const res = await postAdmin('/api/super-admin/payments/refund', {
         orderId,
         reason: refundReason,
         deductCoins: true,
@@ -222,8 +237,7 @@ export default function CoinPaymentsStudio({ notify }: Props) {
   const handleSyncVoided = async () => {
     setBusyId('sync_voided');
     try {
-      const firebaseToken = await getToken();
-      const res = await api.post('/api/super-admin/payments/reconcile-voided', { firebaseToken });
+      const res = await postAdmin('/api/super-admin/payments/reconcile-voided');
       notify(
         `Google Play voided sync complete: ${Number(res.data?.upstreamVoidedCount || 0)} voided upstream, ${Number(res.data?.matchedCount || 0)} local orders flagged.`,
       );

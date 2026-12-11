@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { auth } from '../firebase';
 import { resolveMediaUrl } from '../lib/apiClient';
+import { getOfficialVipTierName } from '../lib/vipEntryCatalog';
 import VipEntryOverlay from './VipEntryOverlay';
 
 export interface AdminEntryEffectRecord {
@@ -128,9 +129,9 @@ function emptyForm(nextOrder: number): FormState {
     imageUrl: '',
     animationUrl: '',
     animationType: 'webm',
-    opacity: 0.94,
-    volume: 0.85,
-    durationSec: 6,
+    opacity: 0.78,
+    volume: 0.8,
+    durationSec: 8.5,
     active: true,
   };
 }
@@ -264,15 +265,24 @@ export default function EntryEffectStudio({ effects, adminPost, onReload, notify
     }
   };
 
-  const previewEntry = useMemo(
-    () => ({
+  const previewEntry = useMemo(() => {
+    const vipNum = previewMode === 'regular' ? 0 : Math.max(1, Number(form.minVipLevel) || 1);
+    const vipTierName = vipNum >= 1 ? getOfficialVipTierName(vipNum) : '';
+    const adminName = auth.currentUser?.displayName || (previewMode === 'svip' ? 'Queen Girl' : previewMode === 'vip' ? 'Royal Prince' : 'Pardais Star');
+    return {
       id: `preview_${previewKey}`,
-      uid: 'preview-user',
-      name: previewMode === 'svip' ? 'Queen Girl' : previewMode === 'vip' ? 'Royal Prince' : 'Pardais Star',
+      uid: auth.currentUser?.uid || 'preview-user',
+      name: adminName,
       level: previewMode === 'svip' ? 25 : previewMode === 'vip' ? 12 : 5,
-      vipNumber: previewMode === 'regular' ? 0 : Math.max(1, Number(form.minVipLevel) || 1),
+      vipNumber: vipNum,
+      vipName: vipTierName,
       isSvip: previewMode === 'svip',
-      vipLabel: previewMode === 'svip' ? 'SVIP · VIP 1' : previewMode === 'vip' ? `VIP ${Math.max(1, Number(form.minVipLevel) || 1)}` : '',
+      vipLabel:
+        previewMode === 'svip'
+          ? `SVIP · VIP ${vipNum} · ${vipTierName}`
+          : previewMode === 'vip'
+            ? `VIP ${vipNum} · ${vipTierName}`
+            : '',
       countryCode: 'PK',
       photoURL: auth.currentUser?.photoURL || '',
       vipEntryBannerEnabled: true,
@@ -288,9 +298,8 @@ export default function EntryEffectStudio({ effects, adminPost, onReload, notify
         volume: form.volume,
         durationSec: form.durationSec,
       },
-    }),
-    [previewKey, previewMode, form],
-  );
+    };
+  }, [previewKey, previewMode, form]);
 
   return (
     <div className="pp-sa-section">

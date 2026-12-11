@@ -14,7 +14,10 @@ import { api, resolveMediaUrl } from './lib/apiClient';
 import { auth } from './firebase';
 import { useScreenWakeLock } from './lib/wakeLock';
 import { useKeyboardOffset } from './lib/useKeyboardOffset';
-import VipEntryOverlay, { shouldShowVipEntryBanner } from './components/VipEntryOverlay';
+import VipEntryOverlay, {
+  getVipEntryDisplayDurationMs,
+  shouldShowVipEntryBanner,
+} from './components/VipEntryOverlay';
 import {
   ArrowDown,
   ArrowUp,
@@ -892,9 +895,7 @@ export default function LiveViewerConnected({ live, onMinimize, onClose, onOpenW
           lastEntry = d.latestEntry.id;
           const nextEntry = d.latestEntry;
           setEntry(nextEntry);
-          const entryDurationMs = shouldShowVipEntryBanner(nextEntry) || nextEntry?.entryEffect?.animationUrl
-            ? Math.max(5400, Math.min(18000, Math.round(Number(nextEntry?.entryEffect?.durationSec || 6.2) * 1000)))
-            : 4200;
+          const entryDurationMs = getVipEntryDisplayDurationMs(nextEntry, 4200);
           window.setTimeout(() => setEntry((curr: any) => (curr?.id === nextEntry.id ? null : curr)), entryDurationMs);
         }
         const lvlEvents = Array.isArray(d.recentLevelUps) ? d.recentLevelUps : [];

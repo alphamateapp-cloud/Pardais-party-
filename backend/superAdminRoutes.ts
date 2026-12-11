@@ -76,6 +76,26 @@ export function isSuperAdminEmail(email?: string | null): boolean {
   return SUPER_ADMIN_EMAILS.has(String(email || '').trim().toLowerCase());
 }
 
+export async function isSuperAdminUser(
+  db: any,
+  user?: { uid?: string | null; email?: string | null } | null,
+): Promise<boolean> {
+  if (isSuperAdminEmail(user?.email)) return true;
+  const uid = String(user?.uid || '').trim();
+  if (!uid || !db) return false;
+  try {
+    const snap = await db.collection('ppUsers').doc(uid).get();
+    if (!snap?.exists) return false;
+    const data = snap.data() || {};
+    return Boolean(
+      data.isSuperAdmin === true ||
+      String(data.role || '').trim().toLowerCase() === 'super_admin',
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function extractDeviceId(ctx: RouteContext): string {
   const raw =
     ctx.headers?.['x-device-id'] ||
@@ -174,7 +194,7 @@ export async function enforceUserAccess(
   }
 
   // Super Admins are never locked out by maintenance or user restrictions
-  if (isSuperAdminEmail(user?.email)) {
+  if (await isSuperAdminUser(db, user)) {
     return { allowed: true, isSuperAdmin: true, deviceId };
   }
 
@@ -246,7 +266,8 @@ type Deps = {
 export function createSuperAdminRoutes({ verifiedUser, services, databaseId }: Deps): RouteMap {
   async function requireSuperAdmin(ctx: RouteContext) {
     const user = await verifiedUser(ctx);
-    if (!isSuperAdminEmail(user?.email)) {
+    const { db } = await services();
+    if (!(await isSuperAdminUser(db, user))) {
       throw new Error('FORBIDDEN: Super Admin access is restricted to authorized accounts only.');
     }
     return user;
@@ -353,7 +374,7 @@ export function createSuperAdminRoutes({ verifiedUser, services, databaseId }: D
         const user = await verifiedUser(ctx);
         const { db } = await services();
         const deviceId = extractDeviceId(ctx);
-        const superAdmin = isSuperAdminEmail(user.email);
+        const superAdmin = await isSuperAdminUser(db, user);
 
         if (deviceId) {
           await db
@@ -492,21 +513,21 @@ export function createSuperAdminRoutes({ verifiedUser, services, databaseId }: D
           giftLedgerSnap,
           levelHistorySnap,
         ] = await Promise.all([
-          db.collection('ppUsers').get(),
-          db.collection('ppUserControls').get(),
-          db.collection('ppPartyRooms').where('status', '==', 'active').get(),
-          db.collection('ppLiveStreams').where('status', '==', 'live').get(),
-          db.collection('ppReels').get(),
-          db.collection('ppKycSubmissions').get(),
-          db.collection('ppWithdrawRequests').get(),
-          ensureSeededAgencies(db),
-          ensureSeededStore(db),
-          db.collection('ppGiftCatalog').get(),
-          db.collection('ppAds').get(),
-          db.collection('ppAdminAuditLogs').limit(60).get(),
-          db.collection('ppWalletTransactions').get(),
-          db.collection('ppAppGiftLedger').get(),
-          db.collection('ppLevelHistory').get(),
+          db.collection('ppUsers').get().catch(() => ({ docs: [] as any[], size: 0 })),
+          db.collection('ppUserControls').get().catch(() => ({ docs: [] as any[], size: 0 })),
+          db.collection('ppPartyRooms').where('status', '==', 'active').get().catch(() => ({ docs: [] as any[], size: 0 })),
+          db.collection('ppLiveStreams').where('status', '==', 'live').get().catch(() => ({ docs: [] as any[], size: 0 })),
+          db.collection('ppReels').get().catch(() => ({ docs: [] as any[], size: 0 })),
+          db.collection('ppKycSubmissions').get().catch(() => ({ docs: [] as any[], size: 0 })),
+          db.collection('ppWithdrawRequests').get().catch(() => ({ docs: [] as any[], size: 0 })),
+          listRealAgencies(db).catch(() => []),
+          ensureSeededStore(db).catch(() => []),
+          db.collection('ppGiftCatalog').get().catch(() => ({ docs: [] as any[], size: 0 })),
+          db.collection('ppAds').get().catch(() => ({ docs: [] as any[], size: 0 })),
+          db.collection('ppAdminAuditLogs').limit(60).get().catch(() => ({ docs: [] as any[], size: 0 })),
+          db.collection('ppWalletTransactions').get().catch(() => ({ docs: [] as any[], size: 0 })),
+          db.collection('ppAppGiftLedger').get().catch(() => ({ docs: [] as any[], size: 0 })),
+          db.collection('ppLevelHistory').get().catch(() => ({ docs: [] as any[], size: 0 })),
         ]);
 
         const nowMs = Date.now();
@@ -3291,7 +3312,7 @@ export function createSuperAdminRoutes({ verifiedUser, services, databaseId }: D
         const validated = body.resetToOfficial
           ? ({ ok: true as const, rows: DEFAULT_LEVEL_ROWS })
           : validateAndSanitizeLevelRows(body.levels || []);
-        if (!validated.ok) return error(validated.error, 400);
+        if (validated.ok === false) return error(validated.error, 400);
         const { db } = await services();
         const ref = db.collection('ppAdminConfig').doc('levelConfig');
         const snap = await ref.get();

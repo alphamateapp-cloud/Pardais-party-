@@ -2,6 +2,11 @@ import { useEffect, useState } from 'react';
 import { User as UserIcon } from 'lucide-react';
 import { resolveMediaUrl } from '../lib/apiClient';
 import { countryCodeToFlag } from '../lib/localeCatalog';
+import {
+  getCropPositionForAnimationUrl,
+  getOfficialVipEntryAnimation,
+  getOfficialVipTierName,
+} from '../lib/vipEntryCatalog';
 import GiftAnimationPlayer from './GiftAnimationPlayer';
 
 export interface EntryEffectPayload {
@@ -15,6 +20,7 @@ export interface EntryEffectPayload {
   opacity?: number;
   volume?: number;
   durationSec?: number;
+  cropPosition?: string;
 }
 
 export interface RoomEntryEvent {
@@ -26,6 +32,7 @@ export interface RoomEntryEvent {
   photoURL?: string;
   level?: number;
   vipLabel?: string;
+  vipName?: string;
   vipNumber?: number;
   isSvip?: boolean;
   countryCode?: string;
@@ -35,12 +42,35 @@ export interface RoomEntryEvent {
   entryEffect?: EntryEffectPayload | null;
 }
 
+const LEGACY_PLACEHOLDER_EFFECT_URLS = new Set([
+  '/resources/gifts/legacy_09.webm',
+  '/resources/gifts/legacy_10.webm',
+]);
+
+function extractCustomVipNameFromLabel(rawLabel: string): string {
+  const cleaned = String(rawLabel || '').trim();
+  if (!cleaned) return '';
+  // Match patterns like "VIP 3 · Ice Monarch" or "SVIP · VIP 5 · Amethyst Phoenix"
+  const parts = cleaned
+    .split(/[·|•—–-]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const part = parts[i];
+    if (!/^(?:SUPER\s*VIP|SVIP|VIP)(?:\s*\d{1,2})?$/i.test(part) && !/^MEMBER$/i.test(part)) {
+      return part;
+    }
+  }
+  return '';
+}
+
 export function resolveVipBadgeMeta(entry: RoomEntryEvent | null | undefined): {
   isVip: boolean;
   isSvip: boolean;
   vipNumber: number;
+  vipName: string;
 } {
-  if (!entry) return { isVip: false, isSvip: false, vipNumber: 0 };
+  if (!entry) return { isVip: false, isSvip: false, vipNumber: 0, vipName: '' };
   const rawLabel = String(entry.vipLabel || '').trim();
   const upper = rawLabel.toUpperCase();
   const explicitNum = Math.max(0, Math.min(16, Math.floor(Number(entry.vipNumber || 0))));
@@ -57,22 +87,75 @@ export function resolveVipBadgeMeta(entry: RoomEntryEvent | null | undefined): {
     }
   }
 
+  // Strictly derive SVIP from the entering user's own identity (never falsely promote a normal VIP user)
   const isSvip =
     entry.isSvip === true ||
-    /SUPER\s*VIP|\bSVIP\b/.test(upper) ||
-    entry.entryEffect?.bannerStyle === 'svip_royal' ||
-    entry.entryEffect?.category === 'SVIP';
+    /SUPER\s*VIP|\bSVIP\b/.test(upper);
 
   const vipNumber = isSvip ? Math.max(1, parsedNum || 1) : parsedNum;
   const isVip = isSvip || vipNumber >= 1;
 
-  return { isVip, isSvip, vipNumber };
+  const explicitName = String(entry.vipName || '').trim();
+  const parsedName = extractCustomVipNameFromLabel(rawLabel);
+  const officialName = vipNumber >= 1 ? getOfficialVipTierName(vipNumber) : '';
+  const vipName = explicitName || parsedName || officialName;
+
+  return { isVip, isSvip, vipNumber, vipName };
+}
+
+export function resolveEffectiveEntryEffect(
+  entry: RoomEntryEvent | null | undefined,
+): EntryEffectPayload | null {
+  if (!entry) return null;
+  const { vipNumber } = resolveVipBadgeMeta(entry);
+  const incoming = entry.entryEffect || null;
+  const incomingUrl = String(incoming?.animationUrl || '').trim();
+  const isLegacyPlaceholder =
+    Boolean(incomingUrl) &&
+    (LEGACY_PLACEHOLDER_EFFECT_URLS.has(incomingUrl) ||
+      incoming?.id === 'entry-vip-gold-car' ||
+      incoming?.id === 'entry-svip-royal-wings');
+
+  // If user is VIP 1–8 and has no custom effect (or still received a legacy placeholder from an older backend),
+  // seamlessly resolve their official VIP 1–8 cropped entry animation.
+  if (vipNumber >= 1 && vipNumber <= 8 && (!incomingUrl || isLegacyPlaceholder)) {
+    const official = getOfficialVipEntryAnimation(vipNumber);
+    if (official) {
+      return {
+        id: official.id,
+        name: official.effectName,
+        category: 'VIP',
+        bannerStyle: 'vip_gold',
+        animationUrl: official.animationUrl,
+        animationType: official.animationType,
+        opacity: official.opacity,
+        volume: official.volume,
+        durationSec: official.durationSec,
+        cropPosition: official.cropPosition,
+      };
+    }
+  }
+
+  return incoming && incomingUrl ? incoming : null;
 }
 
 export function shouldShowVipEntryBanner(entry: RoomEntryEvent | null | undefined): boolean {
   if (!entry) return false;
   if (entry.vipEntryBannerEnabled === false) return false;
   return resolveVipBadgeMeta(entry).isVip;
+}
+
+export function getVipEntryDisplayDurationMs(
+  entry: RoomEntryEvent | null | undefined,
+  fallbackStandardMs = 4500,
+): number {
+  const effect = resolveEffectiveEntryEffect(entry);
+  const isVipBanner = shouldShowVipEntryBanner(entry);
+  if (isVipBanner || effect?.animationUrl) {
+    const sec = Number(effect?.durationSec || 8.5);
+    return Math.max(5800, Math.min(18000, Math.round((sec + 0.4) * 1000)));
+  }
+  return fallbackStandardMs;
 }
 
 function RoyalCrownSvg({ className }: { className?: string }) {
@@ -149,9 +232,9 @@ function GoldenWingSvg({ flip = false, className }: { flip?: boolean; className?
 interface Props {
   entry: RoomEntryEvent | null | undefined;
   onInspectUser?: (entry: RoomEntryEvent) => void;
-  /** When true, only renders the lower-30% entry animation (used for non-VIP users with a small/store entry ride). */
+  /** When true, only renders the cropped entry animation (used for non-VIP users with a store entry ride). */
   animationOnly?: boolean;
-  /** Preview mode inside Super Admin Studio (keeps layout relative inside preview box). */
+  /** Preview mode inside Super Admin Studio or VIP Gallery (keeps layout relative inside preview box). */
   previewMode?: boolean;
 }
 
@@ -163,16 +246,16 @@ export default function VipEntryOverlay({
 }: Props) {
   const [animFinished, setAnimFinished] = useState(false);
 
-  const entryKey = `${entry?.id || 'entry'}_${entry?.uid || ''}_${entry?.entryEffect?.id || ''}`;
+  const effect = resolveEffectiveEntryEffect(entry);
+  const entryKey = `${entry?.id || 'entry'}_${entry?.uid || ''}_${effect?.id || ''}_${effect?.animationUrl || ''}`;
   useEffect(() => {
     setAnimFinished(false);
   }, [entryKey]);
 
   if (!entry) return null;
 
-  const { isVip, isSvip, vipNumber } = resolveVipBadgeMeta(entry);
+  const { isVip, isSvip, vipNumber, vipName } = resolveVipBadgeMeta(entry);
   const showBanner = !animationOnly && shouldShowVipEntryBanner(entry);
-  const effect = entry.entryEffect || null;
   const animUrl = effect?.animationUrl ? resolveMediaUrl(effect.animationUrl) : '';
   const rawAnimType = String(effect?.animationType || '').toLowerCase();
   const isImageAnim =
@@ -184,17 +267,21 @@ export default function VipEntryOverlay({
 
   const displayName = String(entry.name || 'Member').trim() || 'Member';
   const levelNum = Math.max(0, Math.floor(Number(entry.level ?? 0)));
-  const crestLabel = isSvip ? 'SVIP' : 'VIP';
-  const headlineTier = isSvip ? 'SVIP' : `VIP ${Math.max(1, vipNumber)}`;
+  const crestLabel = isSvip ? 'SVIP' : `VIP ${Math.max(1, vipNumber)}`;
+  const tierShortLabel = `VIP ${Math.max(1, vipNumber)}`;
+  const showVipName = Boolean(vipName) && vipName.toUpperCase() !== tierShortLabel.toUpperCase();
   const flag = entry.countryCode ? countryCodeToFlag(entry.countryCode) : '';
   const photoUrl = entry.photoURL ? resolveMediaUrl(entry.photoURL) : '';
+  const animOpacity = Math.min(0.92, Math.max(0.25, Number(effect?.opacity ?? 0.78)));
+  const cropPosition =
+    effect?.cropPosition || getCropPositionForAnimationUrl(effect?.animationUrl, vipNumber);
 
   return (
     <div
       className={`pp-vip-entry-stage ${previewMode ? 'is-preview' : ''} ${isSvip ? 'is-svip' : isVip ? 'is-vip' : 'is-ride-only'}`}
       aria-live="polite"
     >
-      {/* Top Band (Lower 40%–50% of screen): Grand Winged SVIP / VIP Entry Banner */}
+      {/* Grand Winged VIP / SVIP Entry Banner ("Bari Pati") showing entering user's DP, Name, Level, VIP Name & SVIP */}
       {showBanner && (
         <button
           type="button"
@@ -222,7 +309,7 @@ export default function VipEntryOverlay({
           <div className="pp-vip-banner-shell">
             <span className="pp-vip-shimmer" aria-hidden="true" />
 
-            {/* Left: Winged Golden Avatar Frame + Royal Crown + Pardais Party Shield */}
+            {/* Left: Entering User's Own DP inside Winged Golden Frame + Royal Crown */}
             <div className="pp-vip-avatar-cluster">
               <GoldenWingSvg className="pp-vip-avatar-wing is-left" />
               <GoldenWingSvg flip className="pp-vip-avatar-wing is-right" />
@@ -243,11 +330,13 @@ export default function VipEntryOverlay({
               </div>
             </div>
 
-            {/* Center: Headline + User Name & Level Row */}
+            {/* Center: SVIP (if applicable) + VIP Name + User Name & Level */}
             <div className="pp-vip-center-copy">
               <div className="pp-vip-headline">
-                <span className="pp-vip-headline-lead">This User is</span>
-                <strong className="pp-vip-headline-tier">{headlineTier}</strong>
+                {isSvip && <span className="pp-vip-svip-tag">SVIP</span>}
+                <strong className="pp-vip-headline-tier">
+                  {showVipName ? vipName : tierShortLabel}
+                </strong>
                 <RoyalCrownSvg className="pp-vip-inline-crown" />
               </div>
 
@@ -265,11 +354,11 @@ export default function VipEntryOverlay({
               </div>
             </div>
 
-            {/* Right: Tilted Jewelled Crown + Angled VIP No. X Plaque */}
+            {/* Right: Tilted Jewelled Crown + Angled VIP No. X Plaque (+ SVIP micro-tag if SVIP) */}
             <div className="pp-vip-right-cluster">
               <RoyalCrownSvg className="pp-vip-right-crown" />
               <div className="pp-vip-no-badge">
-                <span className="pp-vip-no-label">VIP No.</span>
+                <span className="pp-vip-no-label">{isSvip ? 'SVIP · VIP' : 'VIP No.'}</span>
                 <strong className="pp-vip-no-num">{Math.max(1, vipNumber)}</strong>
               </div>
             </div>
@@ -277,27 +366,30 @@ export default function VipEntryOverlay({
         </button>
       )}
 
-      {/* Lower 30% Band Directly Beneath Banner: Car / Horse / Custom Entry Animation */}
+      {/* Cropped & Gift-Style Semi-Transparent Video Strip Directly Beneath the VIP Banner */}
       {animUrl && !animFinished && (
         <div
-          className="pp-vip-entry-anim-zone"
-          style={{ opacity: Math.min(1, Math.max(0.15, Number(effect?.opacity ?? 0.95))) }}
+          className={`pp-vip-entry-anim-zone ${isVideoOrSvga && rawAnimType !== 'svga' ? 'is-cropped-video' : ''}`}
         >
           {isVideoOrSvga ? (
             <GiftAnimationPlayer
               key={entryKey}
               animationUrl={animUrl}
               animationType={rawAnimType === 'svga' ? 'svga' : 'webm'}
-              opacity={Number(effect?.opacity ?? 0.95)}
-              volume={Number(effect?.volume ?? 0.85)}
+              opacity={animOpacity}
+              volume={Number(effect?.volume ?? 0.8)}
               loop={previewMode}
+              objectPosition={cropPosition}
               className="pp-vip-entry-player"
               onEnded={() => {
                 if (!previewMode) setAnimFinished(true);
               }}
             />
           ) : (
-            <div className="pp-vip-png-ride-stage">
+            <div
+              className="pp-vip-png-ride-stage"
+              style={{ opacity: animOpacity }}
+            >
               <div className="pp-vip-png-aura" aria-hidden="true" />
               <img
                 src={animUrl}

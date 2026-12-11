@@ -31,7 +31,10 @@ import {
 } from './lib/mediaPermissions';
 import HostModerationManager from './HostModerationManager';
 import { VerifiedBadge } from './components/VerifiedBadge';
-import VipEntryOverlay, { shouldShowVipEntryBanner } from './components/VipEntryOverlay';
+import VipEntryOverlay, {
+  getVipEntryDisplayDurationMs,
+  shouldShowVipEntryBanner,
+} from './components/VipEntryOverlay';
 import { useScreenWakeLock } from './lib/wakeLock';
 import { useKeyboardOffset } from './lib/useKeyboardOffset';
 import { api, resolveMediaUrl } from './lib/apiClient';
@@ -2134,9 +2137,7 @@ export default function PartyRoomConnected({
           const nextEntry = state.data.latestEntry;
           seenEntryIds.current.add(nextEntry.id);
           setEntry(nextEntry);
-          const entryDurationMs = shouldShowVipEntryBanner(nextEntry) || nextEntry?.entryEffect?.animationUrl
-            ? Math.max(5400, Math.min(18000, Math.round(Number(nextEntry?.entryEffect?.durationSec || 6.2) * 1000)))
-            : 4600;
+          const entryDurationMs = getVipEntryDisplayDurationMs(nextEntry, 4600);
           window.setTimeout(() => setEntry((current: any) => current?.id === nextEntry.id ? null : current), entryDurationMs);
         }
 

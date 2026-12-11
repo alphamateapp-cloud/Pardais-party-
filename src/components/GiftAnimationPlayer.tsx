@@ -9,6 +9,7 @@ export interface GiftAnimationPlayerProps {
   muted?: boolean;
   loop?: boolean;
   edgeBlur?: boolean;
+  objectPosition?: string;
   className?: string;
   onEnded?: () => void;
   onError?: (message?: string) => void;
@@ -35,6 +36,7 @@ export default function GiftAnimationPlayer({
   muted = false,
   loop = false,
   edgeBlur = false,
+  objectPosition,
   className = '',
   onEnded,
   onError,
@@ -173,7 +175,7 @@ export default function GiftAnimationPlayer({
         ref={videoRef}
         className={`party-gift-animation-main ${className}`.trim()}
         src={resolvedUrl}
-        style={{ opacity: clampedOpacity }}
+        style={objectPosition ? { opacity: clampedOpacity, objectPosition } : { opacity: clampedOpacity }}
         autoPlay
         playsInline
         loop={loop}

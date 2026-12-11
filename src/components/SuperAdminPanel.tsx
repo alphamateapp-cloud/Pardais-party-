@@ -77,6 +77,7 @@ type AdminTab =
   | 'about';
 
 type Props = {
+  isAuthorized?: boolean;
   onClose: () => void;
   onConfigUpdated?: () => void;
   notify: (msg: string) => void;
@@ -104,9 +105,9 @@ const TABS: { id: AdminTab; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'about', label: 'About', icon: Info },
 ];
 
-export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
+export function SuperAdminPanel({ isAuthorized, onClose, onConfigUpdated, notify }: Props) {
   const currentUser = auth.currentUser;
-  const authorized = isSuperAdminEmail(currentUser?.email);
+  const authorized = Boolean(isAuthorized) || isSuperAdminEmail(currentUser?.email);
 
   const [tab, setTab] = useState<AdminTab>('dashboard');
   const [menuOpen, setMenuOpen] = useState(false);
@@ -290,16 +291,48 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
     copyright: '',
   });
 
+  const userQueryRef = useRef(userQuery);
+  userQueryRef.current = userQuery;
+  const financeUserFilterRef = useRef(financeUserFilter);
+  financeUserFilterRef.current = financeUserFilter;
+  const financeTxFilterRef = useRef(financeTxFilter);
+  financeTxFilterRef.current = financeTxFilter;
+  const wdQueryRef = useRef(wdQuery);
+  wdQueryRef.current = wdQuery;
+
   const adminPost = useCallback(async (url: string, payload: Record<string, any> = {}) => {
     const user = auth.currentUser;
     if (!user) throw new Error('Sign in required.');
-    const firebaseToken = await user.getIdToken();
-    return api.post(url, { firebaseToken, ...payload });
+    const sendWithToken = async (forceRefresh: boolean) => {
+      const firebaseToken = await user.getIdToken(forceRefresh);
+      if (!firebaseToken) throw new Error('Sign in required.');
+      return api.post(
+        url,
+        { firebaseToken, ...payload },
+        { Authorization: `Bearer ${firebaseToken}` },
+      );
+    };
+    try {
+      return await sendWithToken(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (/sign in|token|expired|unauthorized|session/i.test(msg)) {
+        return sendWithToken(true);
+      }
+      throw err;
+    }
   }, []);
 
   const loadTab = useCallback(
-    async (targetTab: AdminTab) => {
+    async (targetTab: AdminTab, opts?: { manualRefresh?: boolean }) => {
       if (!authorized) return;
+      if (targetTab === 'agencies' || targetTab === 'coin_payments') {
+        setLoadError('');
+        if (opts?.manualRefresh) {
+          dispatchPullRefreshEvent('super-admin');
+        }
+        return;
+      }
       setLoading(true);
       setLoadError('');
       try {
@@ -312,14 +345,14 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
             period: financePeriod,
             startDate: financeStartDate || undefined,
             endDate: financeEndDate || undefined,
-            userId: financeUserFilter || undefined,
-            transactionId: financeTxFilter || undefined,
+            userId: financeUserFilterRef.current || undefined,
+            transactionId: financeTxFilterRef.current || undefined,
           });
           setFinanceReport(res.data || null);
         } else if (targetTab === 'users') {
           const [res, effRes] = await Promise.all([
             adminPost('/api/super-admin/users/list', {
-              query: userQuery,
+              query: userQueryRef.current,
               filter: userFilter,
               page: userPage,
               pageSize: 25,
@@ -378,8 +411,6 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
         } else if (targetTab === 'store') {
           const res = await adminPost('/api/super-admin/store/list');
           setStoreItems(Array.isArray(res.data?.items) ? res.data.items : []);
-        } else if (targetTab === 'agencies' || targetTab === 'coin_payments') {
-          dispatchPullRefreshEvent('super-admin');
         } else if (targetTab === 'gifts') {
           const res = await adminPost('/api/super-admin/gifts/list');
           const list = Array.isArray(res.data?.gifts) ? res.data.gifts : [];
@@ -401,7 +432,7 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
           const [kycRes, wdRes] = await Promise.all([
             adminPost('/api/admin/kyc/list'),
             adminPost('/api/super-admin/withdrawals/list', {
-              query: wdQuery,
+              query: wdQueryRef.current,
               status: wdStatusFilter,
               method: wdMethodFilter,
             }),
@@ -426,15 +457,11 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
     [
       authorized,
       adminPost,
-      userQuery,
       userFilter,
       userPage,
       financePeriod,
       financeStartDate,
       financeEndDate,
-      financeUserFilter,
-      financeTxFilter,
-      wdQuery,
       wdStatusFilter,
       wdMethodFilter,
       reportStatusFilter,
@@ -449,12 +476,16 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        onClose();
+        if (menuOpen) {
+          setMenuOpen(false);
+        } else {
+          onClose();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  }, [menuOpen, onClose]);
 
   const loadUserDetail = useCallback(
     async (targetUid: string) => {
@@ -558,7 +589,7 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
               type="button"
               aria-label="Refresh"
               disabled={loading}
-              onClick={() => void loadTab(tab)}
+              onClick={() => void loadTab(tab, { manualRefresh: true })}
             >
               <RefreshCw size={16} className={loading ? 'pp-spin' : ''} />
             </button>
@@ -709,7 +740,7 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
                     {auditLogs.map((log) => (
                       <div key={log.id} className="pp-sa-audit-row">
                         <div>
-                          <b>{log.action.replace(/_/g, ' ').toUpperCase()}</b>
+                          <b>{String(log.action || 'action').replace(/_/g, ' ').toUpperCase()}</b>
                           <p>{log.details}</p>
                           <small>
                             {log.adminEmail} · {log.createdAt ? new Date(log.createdAt).toLocaleString() : 'Just now'}
@@ -743,6 +774,13 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
                 <input
                   value={userQuery}
                   onChange={(e) => { setUserQuery(e.target.value); setUserPage(1); }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      setUserPage(1);
+                      void loadTab('users');
+                    }
+                  }}
                   placeholder="Search name, email, Permanent ID (PP...), username, device..."
                 />
                 <button type="button" onClick={() => { setUserPage(1); void loadTab('users'); }}>Search</button>
@@ -1947,7 +1985,7 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
                         <div>
                           <b>{reel.caption || 'Untitled Reel'}</b>
                           <small>
-                            By {reel.creatorName} · {reel.privacy} · {reel.status.toUpperCase()} · ❤ {reel.likes}
+                            By {reel.creatorName || 'Creator'} · {reel.privacy || 'public'} · {String(reel.status || 'published').toUpperCase()} · ❤ {Number(reel.likes || 0)}
                           </small>
                         </div>
                         <div className="pp-sa-row-actions">
@@ -2270,7 +2308,7 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
                     {kycSubmissions.map((sub) => (
                       <div key={sub.uid} className="pp-sa-item-row">
                         <div>
-                          <b>{sub.fullName || sub.displayName} ({sub.status.toUpperCase()})</b>
+                          <b>{sub.fullName || sub.displayName || 'User'} ({String(sub.status || 'pending').toUpperCase()})</b>
                           <small>CNIC: {sub.cnicNumber} · {sub.payoutMethod}: {sub.payoutMobile}</small>
                         </div>
                         <div className="pp-sa-row-actions">
@@ -2573,10 +2611,10 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
                       <div key={tx.id} className="pp-sa-item-row">
                         <div>
                           <b>
-                            {tx.giftName} x{tx.comboQuantity} ({tx.recipientCount} rec) · {tx.roomType.toUpperCase()}
+                            {tx.giftName || 'Gift'} x{Number(tx.comboQuantity || 1)} ({Number(tx.recipientCount || 1)} rec) · {String(tx.roomType || 'room').toUpperCase()}
                           </b>
                           <small>
-                            By {tx.senderName} · Tx: {tx.transactionId.slice(0, 12)} · {tx.createdAt ? new Date(tx.createdAt).toLocaleString() : '—'}
+                            By {tx.senderName || 'Member'} · Tx: {String(tx.transactionId || tx.id || '').slice(0, 12)} · {tx.createdAt ? new Date(tx.createdAt).toLocaleString() : '—'}
                           </small>
                         </div>
                         <div style={{ textAlign: 'right' }}>
@@ -3254,7 +3292,7 @@ export function SuperAdminPanel({ onClose, onConfigUpdated, notify }: Props) {
           )}
 
           {tab === 'coin_payments' && (
-            <CoinPaymentsStudio notify={notify} />
+            <CoinPaymentsStudio adminPost={adminPost} notify={notify} />
           )}
         </div>
       </section>

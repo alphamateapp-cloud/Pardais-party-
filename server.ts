@@ -811,9 +811,108 @@ async function startServer() {
         }
       }
 
+      const reqPathOnly = String(req.originalUrl || req.url || '').split('?')[0];
+      if (
+        !upstream.ok &&
+        reqPathOnly === '/api/super-admin/dashboard' &&
+        method === 'POST'
+      ) {
+        const errText = responseBuf.toString('utf8', 0, Math.min(responseBuf.length, 400));
+        if (errText.includes('ensureSeededAgencies') || errText.includes('is not defined')) {
+          try {
+            const callUpstreamJson = async (pathSuffix: string, extraBody?: Record<string, any>) => {
+              let bodyStr: string | undefined;
+              if (extraBody) {
+                const parsedBase =
+                  req.body && typeof req.body === 'object' ? { ...req.body, ...extraBody } : extraBody;
+                bodyStr = JSON.stringify(parsedBase);
+              } else {
+                bodyStr = typeof requestBody === 'string'
+                  ? requestBody
+                  : requestBody instanceof Uint8Array
+                    ? Buffer.from(requestBody).toString('utf8')
+                    : JSON.stringify(req.body || {});
+              }
+              const r = await fetch(`${PREVIEW_UPSTREAM_API_BASE}${pathSuffix}`, {
+                method: 'POST',
+                headers: {
+                  ...forwardHeaders,
+                  'content-type': 'application/json',
+                },
+                body: bodyStr,
+                signal: AbortSignal.timeout(15000),
+              });
+              if (!r.ok) return null;
+              return r.json().catch(() => null);
+            };
+
+            const [usersData, livePartyData, reelsData, agenciesData, adsData, kycData, wdData, storeData, giftsData] =
+              await Promise.all([
+                callUpstreamJson('/api/super-admin/users/list', { page: 1, pageSize: 200 }),
+                callUpstreamJson('/api/super-admin/live-party/list'),
+                callUpstreamJson('/api/super-admin/reels/list'),
+                callUpstreamJson('/api/super-admin/agencies/list'),
+                callUpstreamJson('/api/super-admin/ads/list'),
+                callUpstreamJson('/api/admin/kyc/list'),
+                callUpstreamJson('/api/super-admin/withdrawals/list'),
+                callUpstreamJson('/api/super-admin/store/list'),
+                callUpstreamJson('/api/super-admin/gifts/list'),
+              ]);
+
+            if (usersData) {
+              const summary = usersData.summary || {};
+              const userRows = Array.isArray(usersData.users) ? usersData.users : [];
+              const totalCoins = userRows.reduce((s: number, u: any) => s + Number(u?.coinBalance || 0), 0);
+              const totalDiamonds = userRows.reduce((s: number, u: any) => s + Math.max(0, Number(u?.earningDiamonds || 0)), 0);
+              const verifiedUsers = userRows.filter((u: any) => Boolean(u?.verifiedTag)).length;
+              const ads = Array.isArray(adsData?.ads) ? adsData.ads : [];
+              const kycSubs = Array.isArray(kycData?.submissions) ? kycData.submissions : [];
+              const wdReqs = Array.isArray(wdData?.requests) ? wdData.requests : [];
+              const totalUsers = Number(summary.totalRegistered ?? userRows.length ?? 0);
+              const onlineUsers = Number(summary.onlineCount ?? 0);
+
+              res.setHeader('X-Pardais-Data-Source', 'railway-live-recovered');
+              res.status(200).json({
+                stats: {
+                  totalUsers,
+                  onlineUsers,
+                  offlineUsers: Number(summary.offlineCount ?? Math.max(0, totalUsers - onlineUsers)),
+                  newRegistrations24h: Number(summary.newRegistrations24h ?? 0),
+                  verifiedUsers,
+                  bannedUsers: Number(summary.bannedCount ?? 0),
+                  suspendedUsers: Number(summary.suspendedCount ?? 0),
+                  frozenWallets: userRows.filter((u: any) => Boolean(u?.walletFrozen)).length,
+                  blockedDevices: userRows.filter((u: any) => Boolean(u?.deviceBlocked)).length,
+                  activePartyRooms: Array.isArray(livePartyData?.partyRooms) ? livePartyData.partyRooms.length : 0,
+                  activeLives: Array.isArray(livePartyData?.liveStreams) ? livePartyData.liveStreams.length : 0,
+                  totalReels: Array.isArray(reelsData?.reels) ? reelsData.reels.length : 0,
+                  pendingKyc: kycSubs.filter((k: any) => String(k?.status || '') === 'pending').length,
+                  pendingWithdrawals: wdReqs.filter((w: any) => String(w?.status || '') === 'pending').length,
+                  totalCoins,
+                  totalDiamonds,
+                  totalAgencies: Array.isArray(agenciesData?.agencies) ? agenciesData.agencies.length : 0,
+                  totalStoreItems: Array.isArray(storeData?.items) ? storeData.items.length : 0,
+                  totalGifts: Array.isArray(giftsData?.gifts) ? giftsData.gifts.length : 0,
+                  totalAds: ads.length,
+                  activeAds: ads.filter((a: any) => a?.active !== false).length,
+                  totalAdImpressions: ads.reduce((s: number, a: any) => s + Math.max(0, Number(a?.impressions || 0)), 0),
+                  totalAdClicks: ads.reduce((s: number, a: any) => s + Math.max(0, Number(a?.clicks || 0)), 0),
+                  totalWalletTransactions: 0,
+                  totalGiftTransactions: 0,
+                  totalLevelUps: 0,
+                },
+                auditLogs: [],
+              });
+              return;
+            }
+          } catch {
+            // Fall through to default upstream response if recovery fails
+          }
+        }
+      }
+
       let outBuf = responseBuf;
       const contentType = upstream.headers.get('content-type');
-      const reqPathOnly = String(req.originalUrl || req.url || '').split('?')[0];
       if (
         upstream.ok &&
         contentType &&

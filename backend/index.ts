@@ -15,7 +15,7 @@ import { createHmac, randomUUID, createHash } from 'node:crypto';
 import agoraToken from 'agora-token';
 const { RtcTokenBuilder, RtcRole } = agoraToken;
 import { S3Client, PutObjectCommand, GetObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
-import { createSuperAdminRoutes, enforceUserAccess, isSuperAdminEmail } from './superAdminRoutes.ts';
+import { createSuperAdminRoutes, enforceUserAccess, isSuperAdminEmail, isSuperAdminUser } from './superAdminRoutes.ts';
 import { applyQualifyingGiftSpendInTx, computeLevelProgress, getLevelConfig, resolveUserLevel } from './levelEconomy.ts';
 import {
   getCountryName,
@@ -2195,10 +2195,10 @@ export const handler = router({
   'POST /api/super-admin/recover-r2-reels': [async (ctx) => {
     try {
       const caller = await verifiedUser(ctx);
-      if (!isSuperAdminEmail(caller.email)) {
+      const { db } = await services();
+      if (!(await isSuperAdminUser(db, caller))) {
         return error('Super Admin access required.', 403);
       }
-      const { db } = await services();
       const result = await recoverReelsFromR2(db);
       return json({ ok: true, ...result });
     } catch (e) {
@@ -2208,10 +2208,10 @@ export const handler = router({
   'POST /api/super-admin/persistence/status': [async (ctx) => {
     try {
       const caller = await verifiedUser(ctx);
-      if (!isSuperAdminEmail(caller.email)) {
+      const svc = await services();
+      if (!(await isSuperAdminUser(svc.db, caller))) {
         return error('Super Admin access required.', 403);
       }
-      const svc = await services();
       const fallbackStatus = svc.isFallback ? getDurableFallbackStatus() : null;
       const verify = Boolean((ctx.body || {}).verifyBackups);
       const backups = svc.isFallback ? await listDurableBackups(verify).catch(() => []) : [];
@@ -2233,10 +2233,10 @@ export const handler = router({
   'POST /api/super-admin/persistence/backup-now': [async (ctx) => {
     try {
       const caller = await verifiedUser(ctx);
-      if (!isSuperAdminEmail(caller.email)) {
+      const svc = await services();
+      if (!(await isSuperAdminUser(svc.db, caller))) {
         return error('Super Admin access required.', 403);
       }
-      const svc = await services();
       if (!svc.isFallback) {
         return json({
           ok: true,
@@ -3061,7 +3061,7 @@ export const handler = router({
       return json({
         ok: true,
         isNewUser: Boolean(profileData.isNewUser),
-        isSuperAdmin: isSuperAdminEmail(user.email),
+        isSuperAdmin: await isSuperAdminUser(db, user),
         firestoreMode: svc.persistenceMode || 'local_fallback',
         databaseId: svc.databaseId || resolveDatabaseId(adminProjectId),
         publicId: String(profileData.publicId || profileData.uniqueId || permanentPublicId),
@@ -4100,10 +4100,11 @@ export const handler = router({
         publicId: viewerProfile.publicId || viewerProfile.uniqueId || viewerProfile.username || '',
         level: viewerLevel,
         vipLabel: vipIdentity.vipLabel || viewerProfile.vipLabel || viewerProfile.vipLevel || '',
+        vipName: vipIdentity.vipName || '',
         vipNumber: vipIdentity.vipNumber,
         isSvip: vipIdentity.isSvip,
         countryCode: String(viewerProfile.countryCode || '').trim().toUpperCase(),
-        photoURL: viewerProfile.photoURL || '',
+        photoURL: String(viewerProfile.photoURL || user.picture || ''),
         vipEntryBannerEnabled: appCfg.vipEntryBannersEnabled !== false,
         entryEffect: resolvedEntryEffect,
         createdAt: now,
@@ -6753,6 +6754,7 @@ export const handler = router({
           publicId: myPublicId,
           level: myLevel,
           vipLabel: myVip,
+          vipName: vipIdentity.vipName || '',
           vipNumber: vipIdentity.vipNumber,
           isSvip: vipIdentity.isSvip,
           countryCode: String(profile.countryCode || '').trim().toUpperCase(),
@@ -11596,7 +11598,7 @@ export const handler = router({
       const sub = kycSnap.exists ? kycSnap.data() || {} : null;
       const status = String(sub?.status || p.kycStatus || (p.verifiedTag ? 'approved' : 'none'));
       const verifiedTag = Boolean(p.verifiedTag || status === 'approved');
-      const isAdmin = isSuperAdminEmail(user.email);
+      const isAdmin = await isSuperAdminUser(db, user);
       return json({
         status,
         verifiedTag,
@@ -11688,10 +11690,10 @@ export const handler = router({
   'POST /api/admin/kyc/list': [async (ctx) => {
     try {
       const user = await verifiedUser(ctx);
-      if (!isSuperAdminEmail(user.email)) {
+      const { db } = await services();
+      if (!(await isSuperAdminUser(db, user))) {
         return error('Super Admin privileges required.', 403);
       }
-      const { db } = await services();
       const snap = await db.collection('ppKycSubmissions').limit(100).get();
       const submissions = snap.docs
         .map(d => {
@@ -11721,7 +11723,8 @@ export const handler = router({
   'POST /api/admin/kyc/review': [async (ctx) => {
     try {
       const user = await verifiedUser(ctx);
-      if (!isSuperAdminEmail(user.email)) {
+      const { db } = await services();
+      if (!(await isSuperAdminUser(db, user))) {
         return error('Super Admin privileges required.', 403);
       }
       const body = (ctx.body || {}) as { targetUid?: string; decision?: string; rejectionReason?: string };
@@ -11730,7 +11733,6 @@ export const handler = router({
       if (!targetUid || !['approve', 'reject'].includes(decision)) {
         return error('Valid target user and decision (approve/reject) are required.', 400);
       }
-      const { db } = await services();
       const now = new Date();
       const approved = decision === 'approve';
       const nextStatus = approved ? 'approved' : 'rejected';

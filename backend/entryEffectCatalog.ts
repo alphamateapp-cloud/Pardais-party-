@@ -38,7 +38,174 @@ export interface ResolvedUserEntryEffect {
   durationSec: number;
 }
 
+export const OFFICIAL_VIP_TIER_NAMES: Record<number, string> = {
+  1: 'Golden Sovereign',
+  2: 'Crimson Emperor',
+  3: 'Ice Monarch',
+  4: 'Emerald Guardian',
+  5: 'Amethyst Phoenix',
+  6: 'Silver Valkyrie',
+  7: 'Rose Empress',
+  8: 'Cosmic Orbit',
+  9: 'Azure Dragon',
+  10: 'Royal Inferno',
+  11: 'Pearl Duchess',
+  12: 'Celestial Wings',
+  13: 'Solar Flame',
+  14: 'Lunar Eclipse',
+  15: 'Crystal Legend',
+  16: 'Mythic Crown',
+};
+
+export const OFFICIAL_VIP_1_TO_8_EFFECTS: Array<EntryEffectItem> = [
+  {
+    id: 'entry-vip-1',
+    name: 'VIP 1 · Stealth Night Superbike',
+    category: 'VIP',
+    bannerStyle: 'vip_gold',
+    minVipLevel: 1,
+    isSvipOnly: false,
+    minLevel: 0,
+    coins: 0,
+    imageUrl: '',
+    animationUrl: '/assets/aistudio/14848_a908311b.webm',
+    animationType: 'webm',
+    opacity: 0.78,
+    volume: 0.8,
+    durationSec: 8.5,
+    displayOrder: 1,
+    active: true,
+  },
+  {
+    id: 'entry-vip-2',
+    name: 'VIP 2 · Neon Cyber Superbike',
+    category: 'VIP',
+    bannerStyle: 'vip_gold',
+    minVipLevel: 2,
+    isSvipOnly: false,
+    minLevel: 0,
+    coins: 0,
+    imageUrl: '',
+    animationUrl: '/assets/aistudio/14853_2dca1204.webm',
+    animationType: 'webm',
+    opacity: 0.78,
+    volume: 0.8,
+    durationSec: 8.5,
+    displayOrder: 2,
+    active: true,
+  },
+  {
+    id: 'entry-vip-3',
+    name: 'VIP 3 · Royal White Falcon',
+    category: 'VIP',
+    bannerStyle: 'vip_gold',
+    minVipLevel: 3,
+    isSvipOnly: false,
+    minLevel: 0,
+    coins: 0,
+    imageUrl: '',
+    animationUrl: '/assets/aistudio/14821_501cae4e.webm',
+    animationType: 'webm',
+    opacity: 0.78,
+    volume: 0.8,
+    durationSec: 8.5,
+    displayOrder: 3,
+    active: true,
+  },
+  {
+    id: 'entry-vip-4',
+    name: 'VIP 4 · Celestial Winged Pegasus',
+    category: 'VIP',
+    bannerStyle: 'vip_gold',
+    minVipLevel: 4,
+    isSvipOnly: false,
+    minLevel: 0,
+    coins: 0,
+    imageUrl: '',
+    animationUrl: '/assets/aistudio/14845_c44ea927.webm',
+    animationType: 'webm',
+    opacity: 0.78,
+    volume: 0.8,
+    durationSec: 8.5,
+    displayOrder: 4,
+    active: true,
+  },
+  {
+    id: 'entry-vip-5',
+    name: 'VIP 5 · Royal Gold Luxury SUV',
+    category: 'VIP',
+    bannerStyle: 'vip_gold',
+    minVipLevel: 5,
+    isSvipOnly: false,
+    minLevel: 0,
+    coins: 0,
+    imageUrl: '',
+    animationUrl: '/assets/aistudio/14865_77524c65.webm',
+    animationType: 'webm',
+    opacity: 0.78,
+    volume: 0.8,
+    durationSec: 8.5,
+    displayOrder: 5,
+    active: true,
+  },
+  {
+    id: 'entry-vip-6',
+    name: 'VIP 6 · Royal Gold Helicopter',
+    category: 'VIP',
+    bannerStyle: 'vip_gold',
+    minVipLevel: 6,
+    isSvipOnly: false,
+    minLevel: 0,
+    coins: 0,
+    imageUrl: '',
+    animationUrl: '/assets/aistudio/14874_9b3cfaae.webm',
+    animationType: 'webm',
+    opacity: 0.78,
+    volume: 0.8,
+    durationSec: 8.5,
+    displayOrder: 6,
+    active: true,
+  },
+  {
+    id: 'entry-vip-7',
+    name: 'VIP 7 · Golden Sunset Private Jet',
+    category: 'VIP',
+    bannerStyle: 'vip_gold',
+    minVipLevel: 7,
+    isSvipOnly: false,
+    minLevel: 0,
+    coins: 0,
+    imageUrl: '',
+    animationUrl: '/assets/aistudio/14868_d82e7b6a.webm',
+    animationType: 'webm',
+    opacity: 0.78,
+    volume: 0.8,
+    durationSec: 8.5,
+    displayOrder: 7,
+    active: true,
+  },
+  {
+    id: 'entry-vip-8',
+    name: 'VIP 8 · Emperor Dark Gold Armor',
+    category: 'VIP',
+    bannerStyle: 'vip_gold',
+    minVipLevel: 8,
+    isSvipOnly: false,
+    minLevel: 0,
+    coins: 0,
+    imageUrl: '',
+    animationUrl: '/assets/aistudio/14871_3a3ead92.webm',
+    animationType: 'webm',
+    opacity: 0.78,
+    volume: 0.8,
+    durationSec: 8.5,
+    displayOrder: 8,
+    active: true,
+  },
+];
+
 export const DEFAULT_ENTRY_EFFECT_CATALOG: Array<EntryEffectItem> = [
+  ...OFFICIAL_VIP_1_TO_8_EFFECTS,
   {
     id: 'entry-svip-royal-wings',
     name: 'SVIP Royal Winged Arrival',
@@ -51,28 +218,10 @@ export const DEFAULT_ENTRY_EFFECT_CATALOG: Array<EntryEffectItem> = [
     imageUrl: '/resources/gifts/legacy_10.png',
     animationUrl: '/resources/gifts/legacy_10.webm',
     animationType: 'webm',
-    opacity: 0.95,
-    volume: 0.85,
+    opacity: 0.78,
+    volume: 0.82,
     durationSec: 6.5,
-    displayOrder: 1,
-    active: true,
-  },
-  {
-    id: 'entry-vip-gold-car',
-    name: 'VIP Golden Sports Car',
-    category: 'VIP',
-    bannerStyle: 'vip_gold',
-    minVipLevel: 1,
-    isSvipOnly: false,
-    minLevel: 0,
-    coins: 0,
-    imageUrl: '/resources/gifts/legacy_09.png',
-    animationUrl: '/resources/gifts/legacy_09.webm',
-    animationType: 'webm',
-    opacity: 0.92,
-    volume: 0.8,
-    durationSec: 5.8,
-    displayOrder: 2,
+    displayOrder: 20,
     active: true,
   },
   {
@@ -87,15 +236,15 @@ export const DEFAULT_ENTRY_EFFECT_CATALOG: Array<EntryEffectItem> = [
     imageUrl: '/resources/gifts/horse.png',
     animationUrl: '/resources/gifts/horse.webm',
     animationType: 'webm',
-    opacity: 0.92,
+    opacity: 0.78,
     volume: 0.75,
     durationSec: 5.5,
-    displayOrder: 3,
+    displayOrder: 25,
     active: true,
   },
 ];
 
-export function clampEntryOpacity(val: unknown, fallback = 0.95): number {
+export function clampEntryOpacity(val: unknown, fallback = 0.78): number {
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
   return Math.round(Math.min(1, Math.max(0.1, n)) * 100) / 100;
@@ -155,7 +304,7 @@ export function normalizeEntryEffectDoc(
   const imageUrl = String(d.imageUrl || d.thumbnailUrl || '').trim();
   const animationUrl = String(d.animationUrl || '').trim();
   const animationType = detectEntryAnimationType(animationUrl, d.animationType);
-  const rawDuration = Number(d.durationSec ?? 5.8);
+  const rawDuration = Number(d.durationSec ?? 8.5);
 
   return {
     id,
@@ -169,9 +318,9 @@ export function normalizeEntryEffectDoc(
     imageUrl,
     animationUrl,
     animationType,
-    opacity: clampEntryOpacity(d.opacity, 0.94),
-    volume: clampEntryVolume(d.volume, 0.85),
-    durationSec: Number.isFinite(rawDuration) && rawDuration >= 2 ? Math.min(20, Math.round(rawDuration * 10) / 10) : 5.8,
+    opacity: clampEntryOpacity(d.opacity, 0.78),
+    volume: clampEntryVolume(d.volume, 0.8),
+    durationSec: Number.isFinite(rawDuration) && rawDuration >= 2 ? Math.min(20, Math.round(rawDuration * 10) / 10) : 8.5,
     displayOrder: Math.max(1, Math.floor(Number(d.displayOrder || 50))),
     active: d.active !== false,
   };
@@ -180,44 +329,83 @@ export function normalizeEntryEffectDoc(
 export async function ensureDefaultEntryEffectsSeeded(db: any): Promise<void> {
   const metaRef = db.collection('ppAppConfig').doc('entryEffectCatalogMeta');
   const metaSnap = await metaRef.get();
-  if (metaSnap.exists && metaSnap.data()?.seeded === true) {
-    return;
-  }
+  const meta = metaSnap.exists ? metaSnap.data() || {} : {};
   const collection = db.collection('ppEntryEffects');
-  const anyExisting = await collection.limit(1).get();
   const now = new Date();
-  if (!anyExisting.empty) {
-    await metaRef.set({ seeded: true, seededAt: now, version: 1, preservedExistingCatalog: true }, { merge: true });
+
+  if (meta.seeded === true && Number(meta.vip1To8PackVersion || 0) >= 2) {
     return;
   }
-  const batch = db.batch();
-  for (const item of DEFAULT_ENTRY_EFFECT_CATALOG) {
-    batch.set(collection.doc(item.id), {
-      ...item,
-      createdAt: now,
-      updatedAt: now,
-    });
+
+  if (meta.seeded !== true) {
+    const anyExisting = await collection.limit(1).get();
+    const batch = db.batch();
+    if (anyExisting.empty) {
+      for (const item of DEFAULT_ENTRY_EFFECT_CATALOG) {
+        batch.set(collection.doc(item.id), {
+          ...item,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      batch.set(metaRef, { seeded: true, seededAt: now, version: 2, vip1To8PackVersion: 2 }, { merge: true });
+      await batch.commit();
+      return;
+    }
   }
-  batch.set(metaRef, { seeded: true, seededAt: now, version: 1 }, { merge: true });
+
+  // Non-destructive v2 seed: add missing official VIP 1–8 effects without touching custom admin entries
+  const existingSnaps = await db.getAll(
+    ...OFFICIAL_VIP_1_TO_8_EFFECTS.map((item) => collection.doc(item.id)),
+  );
+  const existingIds = new Set<string>();
+  existingSnaps.forEach((s: any) => {
+    if (s.exists) existingIds.add(s.id);
+  });
+
+  const batch = db.batch();
+  for (const item of OFFICIAL_VIP_1_TO_8_EFFECTS) {
+    if (!existingIds.has(item.id)) {
+      batch.set(collection.doc(item.id), {
+        ...item,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+  }
+  batch.set(
+    metaRef,
+    {
+      seeded: true,
+      version: 2,
+      vip1To8PackVersion: 2,
+      vip1To8SeededAt: now,
+    },
+    { merge: true },
+  );
   await batch.commit();
 }
 
 export function extractUserVipIdentity(userData: Record<string, any> | undefined): {
   vipNumber: number;
+  vipName: string;
   isSvip: boolean;
   vipLabel: string;
 } {
   const u = userData || {};
   const rawVipNum = Math.max(0, Math.min(16, Math.floor(Number(u.vipLevel || 0))));
   const rawLabel = String(u.vipLabel || '').trim();
+  const rawCustomName = String(u.vipName || u.vipTitle || '').trim();
   const upperLabel = rawLabel.toUpperCase();
 
   let vipNumber = rawVipNum;
-  if (vipNumber === 0 && rawLabel) {
+  if (vipNumber === 0 && rawLabel && upperLabel !== 'MEMBER') {
     const numMatch = upperLabel.match(/(?:SUPER\s*VIP|SVIP|VIP)[\s._#-]*(\d{1,2})/i);
     if (numMatch) {
       vipNumber = Math.max(1, Math.min(16, Number(numMatch[1])));
-    } else if (/SUPER\s*VIP|\bSVIP\b/.test(upperLabel)) {
+    } else if (/^\d{1,2}$/.test(upperLabel)) {
+      vipNumber = Math.max(1, Math.min(16, Number(upperLabel)));
+    } else if (/SUPER\s*VIP|\bSVIP\b|\bVIP\b/.test(upperLabel)) {
       vipNumber = 1;
     }
   }
@@ -227,22 +415,31 @@ export function extractUserVipIdentity(userData: Record<string, any> | undefined
     rawVipNum >= 13 ||
     /SUPER\s*VIP|\bSVIP\b/.test(upperLabel);
 
-  // If user has VIP 13–16 (legacy Super VIP tiers) and no explicit vipNo, map 13->1, 14->2, etc. or keep their VIP number >= 1
   const displayVipNumber =
     vipNumber >= 13 && u.isSvip !== true
       ? vipNumber - 12
       : vipNumber;
 
+  const finalVipNumber = isSvip ? Math.max(1, displayVipNumber) : displayVipNumber;
+  const officialName = finalVipNumber >= 1 ? OFFICIAL_VIP_TIER_NAMES[finalVipNumber] || '' : '';
+  const vipName = rawCustomName || officialName;
+
   const normalizedLabel =
-    rawLabel ||
-    (isSvip
-      ? `SVIP · VIP ${Math.max(1, displayVipNumber)}`
-      : displayVipNumber > 0
-        ? `VIP ${displayVipNumber}`
-        : '');
+    rawLabel && upperLabel !== 'MEMBER'
+      ? rawLabel
+      : isSvip
+        ? vipName
+          ? `SVIP · VIP ${finalVipNumber} · ${vipName}`
+          : `SVIP · VIP ${finalVipNumber}`
+        : finalVipNumber > 0
+          ? vipName
+            ? `VIP ${finalVipNumber} · ${vipName}`
+            : `VIP ${finalVipNumber}`
+          : '';
 
   return {
-    vipNumber: isSvip ? Math.max(1, displayVipNumber) : displayVipNumber,
+    vipNumber: finalVipNumber,
+    vipName,
     isSvip,
     vipLabel: normalizedLabel,
   };
@@ -290,7 +487,23 @@ export async function resolveEntryEffectForUser(
     if (found) return toResolved(found);
   }
 
-  // 2. SVIP users match highest active SVIP effect first
+  // 2. First 8 VIP tiers (VIP 1–8) match their exact assigned VIP tier animation
+  // (SVIP users with VIP 1–8 still show their SVIP crest + VIP tier animation unless they equipped a custom SVIP ride)
+  if (vipNumber >= 1 && vipNumber <= 8) {
+    const exactVipMatch = catalog.find(
+      (c: EntryEffectItem) =>
+        !c.isSvipOnly &&
+        c.category === 'VIP' &&
+        c.minVipLevel === vipNumber &&
+        userLevel >= c.minLevel,
+    );
+    if (exactVipMatch) return toResolved(exactVipMatch);
+
+    const officialFallback = OFFICIAL_VIP_1_TO_8_EFFECTS.find((e) => e.minVipLevel === vipNumber);
+    if (officialFallback) return toResolved(officialFallback);
+  }
+
+  // 3. SVIP users (or VIP 9+ with SVIP) match active SVIP effect if configured
   if (isSvip) {
     const svipMatch = catalog.find(
       (c: EntryEffectItem) =>
@@ -301,18 +514,19 @@ export async function resolveEntryEffectForUser(
     if (svipMatch) return toResolved(svipMatch);
   }
 
-  // 3. VIP 1+ users match highest qualifying VIP effect (highest minVipLevel first)
-  if (vipNumber >= 1) {
-    const vipMatches = catalog
+  // 4. VIP 9+ match only explicitly configured VIP 9+ effects (leave VIP 9+ reserved for future pack)
+  if (vipNumber >= 9) {
+    const highVipMatches = catalog
       .filter(
         (c: EntryEffectItem) =>
           !c.isSvipOnly &&
           c.category === 'VIP' &&
+          c.minVipLevel >= 9 &&
           vipNumber >= c.minVipLevel &&
           userLevel >= c.minLevel,
       )
       .sort((a: EntryEffectItem, b: EntryEffectItem) => b.minVipLevel - a.minVipLevel || a.displayOrder - b.displayOrder);
-    if (vipMatches.length) return toResolved(vipMatches[0]);
+    if (highVipMatches.length) return toResolved(highVipMatches[0]);
   }
 
   return null;

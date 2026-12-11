@@ -61,6 +61,8 @@ import {
 import LiveMiniPlayerDock from './components/LiveMiniPlayerDock';
 import GlobalKeyboardDock from './components/GlobalKeyboardDock';
 import CoinStoreSection from './components/CoinStoreSection';
+import VipEntryOverlay, { getVipEntryDisplayDurationMs } from './components/VipEntryOverlay';
+import { getOfficialVipEntryAnimation } from './lib/vipEntryCatalog';
 import { PullToRefresh } from './components/PullToRefresh';
 import { isPlayStoreAndroidApp } from './lib/playBilling';
 import {
@@ -112,7 +114,7 @@ import {
   ArrowDownToLine,
   ArrowLeftRight,
   Sun, Moon, Mail, ExternalLink, UserPlus, UserCheck, MessageSquare, Ban, Eye, CheckCheck,
-  Swords, Zap,
+  Swords, Zap, Play,
 } from 'lucide-react';
 import { Globe } from 'lucide-react';
 import { type User } from 'firebase/auth';
@@ -1032,6 +1034,8 @@ function App() {
   const [selectedLevel, setSelectedLevel] = useState(0);
   const [selectedVipFrame, setSelectedVipFrame] = useState(1);
   const [vipGalleryOpen, setVipGalleryOpen] = useState(false);
+  const [vipPreviewEntry, setVipPreviewEntry] = useState<any>(null);
+  const vipPreviewTimerRef = useRef<number | null>(null);
   const [profileCover, setProfileCover] = useState('');
   const [profilePhoto, setProfilePhoto] = useState('');
   const [profileName, setProfileName] = useState('Pardais Member');
@@ -1246,7 +1250,8 @@ function App() {
   const [publicAnnouncement, setPublicAnnouncement] = useState<string>('');
   const [homeAds, setHomeAds] = useState<any[]>([]);
   const trackedAdIdsRef = useRef<Set<string>>(new Set());
-  const isSuperAdmin = isSuperAdminEmail(firebaseUser?.email);
+  const [sessionIsSuperAdmin, setSessionIsSuperAdmin] = useState(false);
+  const isSuperAdmin = isSuperAdminEmail(firebaseUser?.email) || sessionIsSuperAdmin;
 
   // Keep device screen awake across the entire app (Home, Rooms, Party, Live, Reels, Chat)
   useScreenWakeLock(true);
@@ -1898,6 +1903,9 @@ function App() {
       if (typeof data.verifiedTag === 'boolean') {
         setIsVerifiedTag(data.verifiedTag);
       }
+      if (typeof data.isSuperAdmin === 'boolean') {
+        setSessionIsSuperAdmin(data.isSuperAdmin);
+      }
     } catch {
       // Do not block app on transient network errors
     }
@@ -1906,6 +1914,7 @@ function App() {
   useEffect(() => {
     if (!firebaseUser) {
       setSessionRestrictions(null);
+      setSessionIsSuperAdmin(false);
       setSuperAdminOpen(false);
       return;
     }
@@ -2428,6 +2437,9 @@ function App() {
       if(user.email){setSavedGoogleAccounts(current=>{const next=[user.email!,...current.filter(email=>email!==user.email)].slice(0,5);try{localStorage.setItem('pardaisPartyGoogleAccounts',JSON.stringify(next));}catch{}return next;});}
       try {
         const profile = await ensureUserProfile(user);
+        if (typeof profile.isSuperAdmin === 'boolean') {
+          setSessionIsSuperAdmin(profile.isSuperAdmin);
+        }
         const savedName = String(profile.displayName || user.displayName || 'Pardais Member');
         const savedUsername = String(profile.username || ('pardais' + user.uid.slice(-6).toLowerCase()));
         setProfileName(savedName);
@@ -4972,12 +4984,142 @@ function App() {
     </div>
   );
 
-  const renderVipFrameGallery = () => <div className="level-badge-overlay vip-gallery-overlay" onClick={()=>setVipGalleryOpen(false)}><section className="level-badge-modal vip-gallery-modal" onClick={e=>e.stopPropagation()}>    <header><div><span className="eyebrow">PARDAIS PARTY EXCLUSIVE</span><h2><Crown/> VIP & Super VIP Frames</h2><p>Animated breathing profile frames · Select any unlocked design</p></div><button onClick={()=>setVipGalleryOpen(false)} aria-label="Close VIP frames"><X/></button></header>
-    <div className="vip-gallery-preview"><div className="vip-avatar-stage"><VipFrameArt tone={(VIP_FRAMES.find(f=>f.id===selectedVipFrame)||VIP_FRAMES[0]).tone} large/><span className="vip-avatar-photo" style={profilePhoto?{backgroundImage:'url('+profilePhoto+')',backgroundSize:'cover',backgroundPosition:'center',fontSize:0}:undefined}>{profilePhoto?'':(profileName||'P').slice(0,1).toUpperCase()}</span></div><div><b>{VIP_FRAMES.find(f=>f.id===selectedVipFrame)?.name}</b><small>VIP {selectedVipFrame} · Unlock at Level {selectedVipFrame*6}</small><strong>{selectedVipFrame*6<=myLevel?'UNLOCKED':'LOCKED'}</strong></div></div>
-    <h3 className="level-gallery-subtitle">16 VIP Frames · Every 6 Levels</h3><div className="vip-frame-grid">{VIP_FRAMES.map(frame=>{const unlocked=frame.unlock<=myLevel;return <button key={frame.id} className={'vip-frame-card '+frame.tone+(selectedVipFrame===frame.id?' selected':'')+(unlocked?' unlocked':' locked')} onClick={()=>{if(unlocked)setSelectedVipFrame(frame.id);}}><VipFrameArt tone={frame.tone}/><b>VIP {String(frame.id).padStart(2,'0')}</b><strong>{frame.name}</strong><small>Level {frame.unlock}</small><em>{unlocked?'UNLOCKED':'LOCKED'}</em></button>;})}</div>
-    <h3 className="level-gallery-subtitle super-vip-heading">8 Super VIP · Extraordinary Collection</h3><div className="vip-frame-grid super-vip-grid">{SUPER_VIP_FRAMES.map(frame=><div key={frame.id} className={'vip-frame-card '+frame.tone+' locked'}><VipFrameArt tone={frame.tone}/><b>SUPER VIP {String(frame.id).padStart(2,'0')}</b><strong>{frame.name}</strong><small>Managed by Super Admin</small><em>LOCKED</em></div>)}</div>
-    <p className="level-badge-note">Your current Level is {myLevel}. Advance levels by sending qualifying gifts in Live Streams and Party Rooms.</p>
-  </section></div>;
+  const triggerVipEntryPreview = (vipNum: number, forceSvip?: boolean) => {
+    const frame = VIP_FRAMES.find((f) => f.id === vipNum) || VIP_FRAMES[0];
+    const officialAnim = getOfficialVipEntryAnimation(vipNum);
+    const userIsSvip = forceSvip ?? /\bSVIP\b|SUPER\s*VIP/i.test(String(myVipLabel || ''));
+    const nextPreview = {
+      id: `vip_gallery_preview_${vipNum}_${Date.now()}`,
+      uid: firebaseUser?.uid || 'me',
+      name: profileName || firebaseUser?.displayName || 'Member',
+      photoURL: profilePhoto || firebaseUser?.photoURL || '',
+      level: myLevel,
+      vipNumber: vipNum,
+      vipName: frame.name,
+      isSvip: userIsSvip,
+      vipLabel: userIsSvip ? `SVIP · VIP ${vipNum} · ${frame.name}` : `VIP ${vipNum} · ${frame.name}`,
+      countryCode: profileCountryCode || 'PK',
+      vipEntryBannerEnabled: true,
+      entryEffect: officialAnim
+        ? {
+            id: officialAnim.id,
+            name: officialAnim.effectName,
+            category: 'VIP',
+            bannerStyle: 'vip_gold',
+            animationUrl: officialAnim.animationUrl,
+            animationType: officialAnim.animationType,
+            opacity: officialAnim.opacity,
+            volume: officialAnim.volume,
+            durationSec: officialAnim.durationSec,
+            cropPosition: officialAnim.cropPosition,
+          }
+        : null,
+    };
+    setVipPreviewEntry(nextPreview);
+    if (vipPreviewTimerRef.current !== null) {
+      window.clearTimeout(vipPreviewTimerRef.current);
+    }
+    const durationMs = getVipEntryDisplayDurationMs(nextPreview, 8900);
+    vipPreviewTimerRef.current = window.setTimeout(() => {
+      setVipPreviewEntry((curr: any) => (curr?.id === nextPreview.id ? null : curr));
+    }, durationMs);
+  };
+
+  const renderVipFrameGallery = () => {
+    const activeVipFrame = VIP_FRAMES.find((f) => f.id === selectedVipFrame) || VIP_FRAMES[0];
+    const activeVipAnim = getOfficialVipEntryAnimation(activeVipFrame.id);
+    return (
+      <div className="level-badge-overlay vip-gallery-overlay" onClick={() => { setVipPreviewEntry(null); setVipGalleryOpen(false); }}>
+        <section className="level-badge-modal vip-gallery-modal" onClick={(e) => e.stopPropagation()}>
+          <header>
+            <div>
+              <span className="eyebrow">PARDAIS PARTY EXCLUSIVE</span>
+              <h2><Crown /> VIP &amp; Super VIP Frames</h2>
+              <p>Animated breathing profile frames &amp; VIP 1–8 entry effects</p>
+            </div>
+            <button onClick={() => { setVipPreviewEntry(null); setVipGalleryOpen(false); }} aria-label="Close VIP frames"><X /></button>
+          </header>
+          <div className="vip-gallery-preview">
+            <div className="vip-avatar-stage">
+              <VipFrameArt tone={activeVipFrame.tone} large />
+              <span className="vip-avatar-photo" style={profilePhoto ? { backgroundImage: 'url(' + profilePhoto + ')', backgroundSize: 'cover', backgroundPosition: 'center', fontSize: 0 } : undefined}>
+                {profilePhoto ? '' : (profileName || 'P').slice(0, 1).toUpperCase()}
+              </span>
+            </div>
+            <div>
+              <b>{activeVipFrame.name}</b>
+              <small>VIP {activeVipFrame.id} · Unlock at Level {activeVipFrame.unlock}</small>
+              <strong>{activeVipFrame.unlock <= myLevel ? 'UNLOCKED' : 'LOCKED'}</strong>
+              {activeVipAnim && (
+                <div className="vip-entry-preview-actions">
+                  <button
+                    type="button"
+                    className="vip-entry-preview-btn"
+                    onClick={() => triggerVipEntryPreview(activeVipFrame.id)}
+                  >
+                    <Play size={12} /> Preview VIP {activeVipFrame.id} Entry
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+          <h3 className="level-gallery-subtitle">16 VIP Frames · VIP 1–8 Include Entry Animations</h3>
+          <div className="vip-frame-grid">
+            {VIP_FRAMES.map((frame) => {
+              const unlocked = frame.unlock <= myLevel;
+              const hasEntryAnim = Boolean(getOfficialVipEntryAnimation(frame.id));
+              return (
+                <button
+                  key={frame.id}
+                  type="button"
+                  className={'vip-frame-card ' + frame.tone + (selectedVipFrame === frame.id ? ' selected' : '') + (unlocked ? ' unlocked' : ' locked')}
+                  onClick={() => {
+                    setSelectedVipFrame(frame.id);
+                    if (hasEntryAnim) {
+                      triggerVipEntryPreview(frame.id);
+                    }
+                  }}
+                >
+                  <VipFrameArt tone={frame.tone} />
+                  <b>VIP {String(frame.id).padStart(2, '0')}</b>
+                  <strong>{frame.name}</strong>
+                  <small>Level {frame.unlock}{hasEntryAnim ? ' · Entry FX' : ''}</small>
+                  <em>{unlocked ? 'UNLOCKED' : 'LOCKED'}</em>
+                </button>
+              );
+            })}
+          </div>
+          <h3 className="level-gallery-subtitle super-vip-heading">8 Super VIP · Extraordinary Collection</h3>
+          <div className="vip-frame-grid super-vip-grid">
+            {SUPER_VIP_FRAMES.map((frame) => (
+              <div key={frame.id} className={'vip-frame-card ' + frame.tone + ' locked'}>
+                <VipFrameArt tone={frame.tone} />
+                <b>SUPER VIP {String(frame.id).padStart(2, '0')}</b>
+                <strong>{frame.name}</strong>
+                <small>Managed by Super Admin</small>
+                <em>LOCKED</em>
+              </div>
+            ))}
+          </div>
+          <p className="level-badge-note">Your current Level is {myLevel}. Tap any VIP 1–8 card to preview your VIP Entry banner &amp; animation.</p>
+        </section>
+        {vipPreviewEntry && (
+          <div
+            className="vip-entry-preview-backdrop"
+            onClick={(e) => {
+              e.stopPropagation();
+              setVipPreviewEntry(null);
+            }}
+          >
+            <VipEntryOverlay
+              entry={vipPreviewEntry}
+              onInspectUser={() => setVipPreviewEntry(null)}
+            />
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const renderLevelBadgeGallery = () => {
     const activeRows = levelTable.length === 101 ? levelTable : LEVEL_COIN_ROWS;
@@ -6529,6 +6671,7 @@ function App() {
       )}
       {isSuperAdmin && superAdminOpen && (
         <SuperAdminPanel
+          isAuthorized={isSuperAdmin}
           onClose={() => setSuperAdminOpen(false)}
           onConfigUpdated={() => {
             void loadPublicConfig();

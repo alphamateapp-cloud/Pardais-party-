@@ -20,7 +20,10 @@ import {
   unregisterRemoteAudioTrack,
   type AgoraJoinCreds,
 } from './lib/agoraClient';
-import VipEntryOverlay, { shouldShowVipEntryBanner } from './components/VipEntryOverlay';
+import VipEntryOverlay, {
+  getVipEntryDisplayDurationMs,
+  shouldShowVipEntryBanner,
+} from './components/VipEntryOverlay';
 import {
   Camera,
   Eye,
@@ -794,9 +797,7 @@ export default function LiveBroadcast({ title, onMinimize, onClose, notify, onVi
           seenEntryIds.current.add(d.latestEntry.id);
           const nextEntry = d.latestEntry;
           setEntry(nextEntry);
-          const entryDurationMs = shouldShowVipEntryBanner(nextEntry) || nextEntry?.entryEffect?.animationUrl
-            ? Math.max(5400, Math.min(18000, Math.round(Number(nextEntry?.entryEffect?.durationSec || 6.2) * 1000)))
-            : 4500;
+          const entryDurationMs = getVipEntryDisplayDurationMs(nextEntry, 4500);
           window.setTimeout(() => setEntry((curr: any) => (curr?.id === nextEntry.id ? null : curr)), entryDurationMs);
         }
 
